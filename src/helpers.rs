@@ -5,6 +5,9 @@ use std::io::{
     ErrorKind::{self},
 };
 
+#[path = "./tests/helpers_test.rs"]
+mod helpers_tests;
+
 pub fn get_input_number() -> u8 {
     loop {
         println!("Enter number, please");
