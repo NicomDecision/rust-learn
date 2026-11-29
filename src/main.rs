@@ -1,41 +1,35 @@
-use rand;
-use std::{cmp::Ordering, io, process};
+mod helpers;
+
+use std::process;
 
 fn main() {
-    println!("Guess the number!");
-    let current = rand::random_range(0..10);
+    helpers::sey_hello();
+
+    let mut correct = match helpers::mode_selector() {
+        Ok(c) => c,
+        Err(_) => {
+            eprintln!("Wrong mode");
+            process::exit(1);
+        }
+    };
 
     loop {
-        let guess = get_input_number();
+        let guess = helpers::get_input_number();
 
-        match guess.cmp(&current) {
-            Ordering::Equal => {
-                println!("You guessed it! {}", current);
-                break;
-            }
-            Ordering::Greater => println!("Try lower"),
-            Ordering::Less => println!("Try higher"),
+        if correct.contains(&guess) {
+            correct.retain(|&x| x != guess);
+        } else {
+            println!("Noooooo. Try again =) ");
+            continue;
+        }
+
+        if correct.len() == 0 {
+            println!("You WIN!");
+            break;
+        } else {
+            println!("{} number to guess left!", correct.len());
         }
     }
 
     process::exit(0);
-}
-
-fn get_input_number() -> u32 {
-    loop {
-        let mut num = String::new();
-
-        if io::stdin().read_line(&mut num).is_err() {
-            println!("Error reading input. Try again");
-            continue;
-        }
-
-        return match num.trim().parse() {
-            Ok(n) => n,
-            Err(e) => {
-                println!("Invalid input, please enter a number. {e}");
-                continue;
-            }
-        };
-    }
 }
