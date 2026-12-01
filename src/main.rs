@@ -1,11 +1,10 @@
-mod helpers;
-
+use hello_rust::ui;
 use std::process;
 
 fn main() {
-  helpers::sey_hello();
+  ui::say_hello();
 
-  let mut correct = match helpers::mode_selector() {
+  let mut correct = match ui::mode_selector() {
     Ok(c) => c,
     Err(_) => {
       eprintln!("Wrong mode");
@@ -14,7 +13,7 @@ fn main() {
   };
 
   loop {
-    let Some(guess) = helpers::get_input_number() else {
+    let Some(guess) = ui::get_input_number() else {
       break;
     };
 
@@ -25,7 +24,7 @@ fn main() {
       continue;
     }
 
-    if correct.len() == 0 {
+    if correct.is_empty() {
       println!("You WIN!");
       break;
     } else {

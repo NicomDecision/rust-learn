@@ -1,12 +1,12 @@
 use cli_select::Select;
-use rand::{self};
-use std::io::{
-  self, Error,
-  ErrorKind::{self},
-};
+use std::io::{self, Error, ErrorKind};
 
-#[path = "./tests/helpers_test.rs"]
-mod helpers_tests;
+use crate::game::{MODES, gen_numbers};
+
+pub fn say_hello() {
+  println!("Hello, welcome to the guessing game!");
+  println!("Guess the number for 0 to 10!");
+}
 
 pub fn get_input_number() -> Option<u8> {
   loop {
@@ -31,53 +31,6 @@ pub fn get_input_number() -> Option<u8> {
     };
   }
 }
-
-pub fn gen_numbers(limit: u8) -> Vec<u8> {
-  assert!(limit > 0 && limit <= 10);
-
-  let mut numbers = Vec::new();
-  for _ in 0..limit {
-    loop {
-      let num = rand::random_range(0..=10);
-
-      if numbers.contains(&num) {
-        continue;
-      }
-
-      numbers.push(num);
-      break;
-    }
-  }
-
-  numbers
-}
-
-pub fn sey_hello() {
-  println!("Hello, welcome to the guessing game!");
-  println!("Guess the number for 0 to 10!");
-}
-
-struct Mode {
-  name: &'static str,
-  limit: u8,
-}
-
-const MODES: [Mode; 3] = {
-  [
-    Mode {
-      name: "Easy",
-      limit: 1,
-    },
-    Mode {
-      name: "Medium",
-      limit: 5,
-    },
-    Mode {
-      name: "Hard",
-      limit: 10,
-    },
-  ]
-};
 
 pub fn mode_selector() -> Result<Vec<u8>, Error> {
   let out = io::stdout();
