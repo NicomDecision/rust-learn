@@ -1,36 +1,26 @@
+use hello_rust::game;
 use hello_rust::ui;
+
 use std::process;
 
 fn main() {
   ui::say_hello();
 
-  let mut correct = match ui::mode_selector() {
-    Ok(c) => c,
-    Err(_) => {
-      eprintln!("Wrong mode");
-      process::exit(1);
-    }
-  };
-
   loop {
-    let Some(guess) = ui::get_input_number() else {
-      break;
+    let limit = match ui::mode_selector() {
+      Ok(limit) => limit,
+      Err(_) => {
+        eprintln!("Wrong mode");
+        process::exit(1);
+      }
     };
 
-    if correct.contains(&guess) {
-      correct.retain(|&x| x != guess);
-    } else {
-      println!("Noooooo. Try again =) ");
-      continue;
-    }
+    game::play_game(limit);
 
-    if correct.is_empty() {
-      println!("You WIN!");
-      break;
-    } else {
-      println!("{} number to guess left!", correct.len());
+    match ui::exit_game() {
+      Ok("Yes") => continue,
+      Ok("No") => break,
+      _ => process::exit(1),
     }
   }
-
-  process::exit(0);
 }

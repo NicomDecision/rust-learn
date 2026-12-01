@@ -1,4 +1,6 @@
+use crate::ui;
 use rand::seq::index;
+use std::io::{self, BufRead};
 
 pub struct Mode {
   pub name: &'static str,
@@ -28,6 +30,34 @@ pub fn gen_numbers(limit: u8) -> Vec<u8> {
     .into_iter()
     .map(|m| m as u8)
     .collect()
+}
+
+pub fn play_game(limit: u8) {
+  play_game_with_input(limit, io::stdin().lock());
+}
+
+pub fn play_game_with_input(limit: u8, mut reader: impl BufRead) {
+  let mut correct = gen_numbers(limit);
+
+  loop {
+    let Some(guess) = ui::get_input_number_from(&mut reader) else {
+      break;
+    };
+
+    if correct.contains(&guess) {
+      correct.retain(|&x| x != guess);
+    } else {
+      println!("Noooooo. Try again =) ");
+      continue;
+    }
+
+    if correct.is_empty() {
+      println!("You WIN!");
+      break;
+    } else {
+      println!("{} number to guess left!", correct.len());
+    }
+  }
 }
 
 #[cfg(test)]
@@ -68,5 +98,11 @@ mod tests {
   #[should_panic]
   fn test_gen_numbers_above_10_panics() {
     gen_numbers(11);
+  }
+
+  #[test]
+  fn test_play_game() {
+    let fake_input = io::Cursor::new("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+    play_game_with_input(1, fake_input);
   }
 }
