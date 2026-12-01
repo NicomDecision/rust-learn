@@ -14,7 +14,9 @@ fn main() {
   };
 
   loop {
-    let guess = helpers::get_input_number();
+    let Some(guess) = helpers::get_input_number() else {
+      break;
+    };
 
     if correct.contains(&guess) {
       correct.retain(|&x| x != guess);
