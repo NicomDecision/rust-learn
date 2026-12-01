@@ -1,8 +1,11 @@
 use cli_select::Select;
-use rand;
-use std::io::{
-  self, Error,
-  ErrorKind::{self},
+use rand::{self};
+use std::{
+  io::{
+    self, Error,
+    ErrorKind::{self},
+  },
+  thread,
 };
 
 #[path = "./tests/helpers_test.rs"]
@@ -29,20 +32,26 @@ pub fn get_input_number() -> u8 {
 }
 
 pub fn gen_numbers(limit: u8) -> Vec<u8> {
-  let mut correct = Vec::new();
+  let correct = thread::spawn({
+    let mut numbers = Vec::new();
+    move || {
+      for _ in 0..limit {
+        loop {
+          let num = rand::random_range(0..=10);
 
-  for _ in 0..limit {
-    loop {
-      let num = rand::random_range(0..=10);
+          if numbers.contains(&num) {
+            continue;
+          }
 
-      if correct.contains(&num) {
-        continue;
+          numbers.push(num);
+          break;
+        }
       }
-
-      correct.push(num);
-      break;
+      numbers
     }
-  }
+  })
+  .join()
+  .unwrap();
 
   correct
 }
@@ -84,6 +93,6 @@ pub fn mode_selector() -> Result<Vec<u8>, Error> {
     &"Easy" => Ok(gen_numbers(MODES[0].limit)),
     &"Medium" => Ok(gen_numbers(MODES[1].limit)),
     &"Hard" => Ok(gen_numbers(MODES[2].limit)),
-    _ => Err(Error::new(ErrorKind::Other, "Invalid mode selected")),
+    _ => Err(Error::new(ErrorKind::InvalidData, "Invalid mode selected")),
   }
 }
