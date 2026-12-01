@@ -32,6 +32,8 @@ pub fn get_input_number() -> u8 {
 }
 
 pub fn gen_numbers(limit: u8) -> Vec<u8> {
+  assert!(limit > 0 && limit <= 10);
+
   let correct = thread::spawn({
     let mut numbers = Vec::new();
     move || {
