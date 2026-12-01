@@ -1,6 +1,6 @@
-use crate::ui;
+// use crate::ui;
 use rand::seq::index;
-use std::io::{self, BufRead};
+// use std::io::{self, BufRead};
 
 pub struct Mode {
   pub name: &'static str,
@@ -32,30 +32,54 @@ pub fn gen_numbers(limit: u8) -> Vec<u8> {
     .collect()
 }
 
-pub fn play_game(limit: u8) {
-  play_game_with_input(limit, io::stdin().lock());
+#[derive(Debug, PartialEq)]
+pub enum GuessResult {
+  OutOfRange,
+  AlreadyGuessed,
+  Correct { left: usize },
+  Wrong,
+  Won { attempts: usize },
 }
 
-pub fn play_game_with_input(limit: u8, mut reader: impl BufRead) {
-  let mut correct = gen_numbers(limit);
+pub struct GameState {
+  pub remaining: Vec<u8>,
+  pub guessed: Vec<u8>,
+  pub attempts: usize,
+}
 
-  loop {
-    let Some(guess) = ui::get_input_number_from(&mut reader) else {
-      break;
-    };
+impl GameState {
+  pub fn new(limit: u8) -> Self {
+    Self {
+      remaining: gen_numbers(limit),
+      guessed: Vec::new(),
+      attempts: 0,
+    }
+  }
 
-    if correct.contains(&guess) {
-      correct.retain(|&x| x != guess);
-    } else {
-      println!("Noooooo. Try again =) ");
-      continue;
+  pub fn guess(&mut self, n: u8) -> GuessResult {
+    if n > 10 {
+      return GuessResult::OutOfRange;
+    }
+    if self.guessed.contains(&n) {
+      return GuessResult::AlreadyGuessed;
     }
 
-    if correct.is_empty() {
-      println!("You WIN!");
-      break;
+    self.attempts += 1;
+    self.guessed.push(n);
+
+    if self.remaining.contains(&n) {
+      self.remaining.retain(|&x| x != n);
+      if self.remaining.is_empty() {
+        GuessResult::Won {
+          attempts: self.attempts,
+        }
+      } else {
+        GuessResult::Correct {
+          left: self.remaining.len(),
+        }
+      }
     } else {
-      println!("{} number to guess left!", correct.len());
+      GuessResult::Wrong
     }
   }
 }
@@ -98,11 +122,5 @@ mod tests {
   #[should_panic]
   fn test_gen_numbers_above_10_panics() {
     gen_numbers(11);
-  }
-
-  #[test]
-  fn test_play_game() {
-    let fake_input = io::Cursor::new("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
-    play_game_with_input(1, fake_input);
   }
 }

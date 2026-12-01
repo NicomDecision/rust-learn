@@ -1,5 +1,4 @@
 use clap::Parser;
-use hello_rust::game;
 use hello_rust::ui;
 
 use std::process;
@@ -15,26 +14,8 @@ struct Args {
 fn main() {
   let args = Args::parse();
 
-  ui::say_hello();
-
-  loop {
-    let limit = match args.limit {
-      Some(limit) => limit,
-      None => match ui::mode_selector() {
-        Ok(limit) => limit,
-        Err(_) => {
-          eprintln!("Wrong mode");
-          process::exit(1);
-        }
-      },
-    };
-
-    game::play_game(limit);
-
-    match ui::exit_game() {
-      Ok("Yes") => continue,
-      Ok("No") => break,
-      _ => process::exit(1),
-    }
+  if let Err(e) = ui::run_app(args.limit) {
+    eprintln!("Application error: {e}");
+    process::exit(1);
   }
 }
