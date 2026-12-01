@@ -4,7 +4,6 @@ use std::io::{
   self, Error,
   ErrorKind::{self},
 };
-use std::thread;
 
 #[path = "./tests/helpers_test.rs"]
 mod helpers_tests;
@@ -30,27 +29,20 @@ pub fn get_input_number() -> u8 {
 }
 
 pub fn gen_numbers(limit: u8) -> Vec<u8> {
-  let correct = Vec::new();
+  let mut correct = Vec::new();
 
-  thread::spawn({
-    let mut correct = correct.clone();
-    move || {
-      for _ in 0..limit {
-        loop {
-          let num = rand::random_range(0..=10);
+  for _ in 0..limit {
+    loop {
+      let num = rand::random_range(0..=10);
 
-          if correct.contains(&num) {
-            continue;
-          }
-
-          correct.push(num);
-          break;
-        }
+      if correct.contains(&num) {
+        continue;
       }
+
+      correct.push(num);
+      break;
     }
-  })
-  .join()
-  .unwrap();
+  }
 
   correct
 }
