@@ -39,7 +39,7 @@ cargo run
 
 Or run directly:
 ```bash
-./target/release/hello_rust
+./target/release/guess-game
 ```
 
 ## Testing
@@ -51,7 +51,7 @@ cargo test
 ## Project Structure
 
 ```
-hello_rust/
+guess-game/
 ├── Cargo.toml
 ├── src/
 │   ├── main.rs            # CLI entry point

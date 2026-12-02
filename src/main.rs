@@ -1,5 +1,5 @@
 use clap::Parser;
-use hello_rust::ui;
+use guess_game::ui;
 
 use std::process;
 
