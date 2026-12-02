@@ -1,8 +1,9 @@
-name: Test
+name: Tests
 
 on:
-  push:
+  pull_request:
     branches: [main]
+  workflow_call:
 
 jobs:
   test:
@@ -13,13 +14,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --verbose
-
-  build:
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --verbose
