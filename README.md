@@ -2,6 +2,8 @@
 
 A simple terminal number-guessing game written in Rust with Easy, Medium, and Hard modes.
 
+![Guess the Number](assets/game.png)
+
 ## How to Play
 
 1. Press any key on the splash screen to start.
