@@ -15,8 +15,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup
 
       - name: Bump patch version
         id: bump
