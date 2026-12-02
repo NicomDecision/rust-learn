@@ -44,8 +44,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             artifact: guess-game-linux-x86_64
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            artifact: guess-game-linux-arm64
           - os: macos-latest
+            target: aarch64-apple-darwin
             artifact: guess-game-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
@@ -53,15 +58,27 @@ jobs:
         with:
           ref: v${{ needs.bump.outputs.version }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install cross-compilation dependencies
+        if: matrix.apt_pkg != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt_pkg }}
+
       - name: Build release binary
-        run: cargo build --release --verbose
+        run: |
+          if [ -n "${{ matrix.linker_env }}" ]; then
+            export "${{ matrix.linker_env }}"
+          fi
+          cargo build --release --target "${{ matrix.target }}" --verbose
 
       - name: Prepare artifact
         run: |
           mkdir -p dist
-          cp target/release/guess-game "dist/${{ matrix.artifact }}"
+          cp "target/${{ matrix.target }}/release/guess-game" "dist/${{ matrix.artifact }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
