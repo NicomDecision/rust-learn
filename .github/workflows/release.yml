@@ -8,11 +8,13 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  release:
+  prepare-release:
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup
@@ -29,6 +31,14 @@ jobs:
       - name: Build release binary
         run: cargo build --release --verbose
 
+      - name: Prepare Linux release asset
+        run: cp target/release/guess-game guess-game-linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binary
+          path: guess-game-linux
+
       - name: Commit version bump and tag
         run: |
           git config user.name "github-actions[bot]"
@@ -38,11 +48,41 @@ jobs:
           git tag "v${{ steps.bump.outputs.version }}"
           git push origin main --tags
 
+  build-macos:
+    needs: prepare-release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ needs.prepare-release.outputs.version }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release --verbose
+      - name: Prepare macOS release asset
+        run: cp target/release/guess-game guess-game-macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-binary
+          path: guess-game-macos
+
+  publish-release:
+    needs: [prepare-release, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ needs.prepare-release.outputs.version }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v${{ steps.bump.outputs.version }}" \
-            target/release/guess-game \
-            --title "v${{ steps.bump.outputs.version }}" \
+          gh release create "v${{ needs.prepare-release.outputs.version }}" \
+            dist/linux-binary/guess-game-linux \
+            dist/macos-binary/guess-game-macos \
+            --title "v${{ needs.prepare-release.outputs.version }}" \
             --generate-notes
