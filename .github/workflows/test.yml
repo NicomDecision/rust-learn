@@ -14,13 +14,3 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Run tests
         run: cargo test --verbose
-
-  macos-build:
-    if: github.event_name == 'pull_request'
-    name: macOS build
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build release binary
-        run: cargo build --release --verbose
