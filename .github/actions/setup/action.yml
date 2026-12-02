@@ -1,0 +1,11 @@
+name: Setup Rust environment
+description: Install Rust and native build dependencies
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+    - name: Install system dependencies
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install --yes libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
