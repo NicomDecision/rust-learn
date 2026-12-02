@@ -2,19 +2,17 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
   Frame,
   layout::{Alignment, Constraint, Layout},
-  style::{Color, Style},
+  style::{Color, Modifier, Style},
   text::{Line, Span},
   widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use crate::game::{GameState, GuessResult, MODES};
+const TITLE_ART: &str = include_str!("splash_title.txt");
 
 enum Screen {
   Splash {
-    initial_limit: Option<u8>,
-  },
-  ModeSelect {
     selected: usize,
   },
   Playing {
@@ -29,7 +27,14 @@ enum Screen {
 
 pub fn run_app(initial_limit: Option<u8>) -> std::io::Result<()> {
   let mut terminal = ratatui::init();
-  let mut screen = Screen::Splash { initial_limit };
+  let mut screen = match initial_limit {
+    Some(limit) => Screen::Playing {
+      state: GameState::new(limit),
+      input: String::new(),
+      message: String::from("Guess a number from 0 to 10!"),
+    },
+    None => Screen::Splash { selected: 0 },
+  };
 
   let mut tick: u64 = 0;
 
@@ -55,17 +60,9 @@ pub fn run_app(initial_limit: Option<u8>) -> std::io::Result<()> {
 fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
   let area = frame.area();
   match screen {
-    Screen::Splash { .. } => {
-      let title_rows = [
-        "   ____ _   _ _____ ____ ____     ____    _    __  __ _____ ",
-        "  / ___| | | | ____/ ___/ ___|   / ___|  / \\  |  \\/  | ____|",
-        " | |  _| | | |  _| \\___ \\___ \\  | |  _  / _ \\ | |\\/| |  _|  ",
-        " | |_| | |_| | |___ ___) |__) | | |_| |/ ___ \\| |  | | |___ ",
-        "  \\____|\\___/|_____|____/____/   \\____/_/   \\_\\_|  |_|_____|",
-      ];
-
-      let mut lines: Vec<Line> = title_rows
-        .iter()
+    Screen::Splash { selected } => {
+      let title_lines: Vec<Line> = TITLE_ART
+        .lines()
         .map(|row| {
           let spans: Vec<Span> = row
             .chars()
@@ -84,40 +81,54 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
         })
         .collect();
 
-      lines.push(Line::from(""));
+      let width = TITLE_ART
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0) as u16;
+      let title_height = title_lines.len() as u16;
+      let menu_height = MODES.len() as u16;
 
-      let step = (tick % 20) as i16;
-      let brightness = if step < 10 {
-        50 + step * 20
-      } else {
-        250 - (step - 10) * 20
-      } as u8;
-      lines.push(Line::from(Span::styled(
-        "Press any key to start",
-        Style::default().fg(Color::Rgb(brightness, brightness, brightness)),
-      )));
-
-      let chunks = Layout::vertical([
+      let v_chunks = Layout::vertical([
         Constraint::Fill(1),
-        Constraint::Length(lines.len() as u16),
+        Constraint::Length(title_height),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(menu_height),
         Constraint::Fill(1),
       ])
       .split(area);
 
-      let widget = Paragraph::new(lines).alignment(Alignment::Center);
-      frame.render_widget(widget, chunks[1]);
-    }
-    Screen::ModeSelect { selected } => {
+      let h_chunks = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(width),
+        Constraint::Fill(1),
+      ])
+      .split(v_chunks[1]);
+
+      frame.render_widget(Paragraph::new(title_lines), h_chunks[1]);
+
+      let diff_header = Paragraph::new(Span::styled(
+        "═══  D I F F I C U L T Y  ═══",
+        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+      ))
+      .alignment(Alignment::Center);
+      frame.render_widget(diff_header, v_chunks[3]);
+
+      let menu_h_chunks = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(12),
+        Constraint::Fill(1),
+      ])
+      .split(v_chunks[5]);
+
       let items: Vec<ListItem> = MODES.iter().map(|m| ListItem::new(m.name)).collect();
       let list = List::new(items)
-        .block(
-          Block::default()
-            .title("Choose difficulty (Up/Down, Enter, Esc)")
-            .borders(Borders::ALL),
-        )
-        .highlight_symbol("> ");
+        .highlight_symbol("▶ ")
+        .highlight_style(Style::default().add_modifier(Modifier::BOLD));
       let mut list_state = ListState::default().with_selected(Some(*selected));
-      frame.render_stateful_widget(list, area, &mut list_state);
+      frame.render_stateful_widget(list, menu_h_chunks[1], &mut list_state);
     }
     Screen::Playing {
       state,
@@ -153,26 +164,16 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
   let mut next_screen = None;
 
   match screen {
-    Screen::Splash { initial_limit } => {
-      next_screen = Some(match *initial_limit {
-        Some(limit) => Screen::Playing {
-          state: GameState::new(limit),
-          input: String::new(),
-          message: String::from("Guess a number from 0 to 10!"),
-        },
-        None => Screen::ModeSelect { selected: 0 },
-      });
-    }
-    Screen::ModeSelect { selected } => match code {
+    Screen::Splash { selected } => match code {
       KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
       KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(MODES.len() - 1),
       KeyCode::Enter => {
         let limit = MODES[*selected].limit;
-        *screen = Screen::Playing {
+        next_screen = Some(Screen::Playing {
           state: GameState::new(limit),
           input: String::new(),
           message: String::from("Guess a number from 0 to 10!"),
-        };
+        });
       }
       _ => {}
     },
@@ -202,7 +203,7 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
       _ => {}
     },
     Screen::Won { .. } => match code {
-      KeyCode::Char('y') | KeyCode::Enter => *screen = Screen::ModeSelect { selected: 0 },
+      KeyCode::Char('y') | KeyCode::Enter => *screen = Screen::Splash { selected: 0 },
       KeyCode::Char('n') => return true,
       _ => {}
     },
