@@ -8,15 +8,16 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  release:
+  bump:
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
 
       - name: Bump patch version
         id: bump
@@ -25,10 +26,8 @@ jobs:
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
           NEW_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
           sed -i "0,/^version = \"$CURRENT\"/s//version = \"$NEW_VERSION\"/" Cargo.toml
+          cargo check
           echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Build release binary
-        run: cargo build --release --verbose
 
       - name: Commit version bump and tag
         run: |
@@ -39,11 +38,53 @@ jobs:
           git tag "v${{ steps.bump.outputs.version }}"
           git push origin main --tags
 
+  build:
+    needs: bump
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: guess-game-linux-x86_64
+          - os: macos-latest
+            artifact: guess-game-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ needs.bump.outputs.version }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --verbose
+
+      - name: Prepare artifact
+        run: |
+          mkdir -p dist
+          cp target/release/guess-game "dist/${{ matrix.artifact }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+
+  publish:
+    needs: [bump, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v${{ steps.bump.outputs.version }}" \
-            target/release/guess-game \
-            --title "v${{ steps.bump.outputs.version }}" \
+          gh release create "v${{ needs.bump.outputs.version }}" \
+            dist/* \
+            --title "v${{ needs.bump.outputs.version }}" \
             --generate-notes
