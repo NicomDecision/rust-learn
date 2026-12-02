@@ -8,16 +8,15 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  bump:
+  release:
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      version: ${{ steps.bump.outputs.version }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
 
       - name: Bump patch version
         id: bump
@@ -26,8 +25,10 @@ jobs:
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
           NEW_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
           sed -i "0,/^version = \"$CURRENT\"/s//version = \"$NEW_VERSION\"/" Cargo.toml
-          cargo check
           echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binary
+        run: cargo build --release --verbose
 
       - name: Commit version bump and tag
         run: |
@@ -38,70 +39,11 @@ jobs:
           git tag "v${{ steps.bump.outputs.version }}"
           git push origin main --tags
 
-  build:
-    needs: bump
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: guess-game-linux-x86_64
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-musl
-            artifact: guess-game-linux-arm64
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: guess-game-macos-arm64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: v${{ needs.bump.outputs.version }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install cross-compilation dependencies
-        if: matrix.apt_pkg != ''
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ matrix.apt_pkg }}
-
-      - name: Build release binary
-        run: |
-          if [ -n "${{ matrix.linker_env }}" ]; then
-            export "${{ matrix.linker_env }}"
-          fi
-          cargo build --release --target "${{ matrix.target }}" --verbose
-
-      - name: Prepare artifact
-        run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/guess-game" "dist/${{ matrix.artifact }}"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
-
-  publish:
-    needs: [bump, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v${{ needs.bump.outputs.version }}" \
-            dist/* \
-            --title "v${{ needs.bump.outputs.version }}" \
+          gh release create "v${{ steps.bump.outputs.version }}" \
+            target/release/guess-game \
+            --title "v${{ steps.bump.outputs.version }}" \
             --generate-notes
