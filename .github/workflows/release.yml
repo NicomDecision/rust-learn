@@ -17,7 +17,7 @@ jobs:
       version: ${{ steps.bump.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Bump patch version
         id: bump
@@ -26,18 +26,8 @@ jobs:
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
           NEW_VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
           sed -i "0,/^version = \"$CURRENT\"/s//version = \"$NEW_VERSION\"/" Cargo.toml
+          cargo update -p guess-game --precise "$NEW_VERSION"
           echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Build release binary
-        run: cargo build --release --verbose
-
-      - name: Prepare Linux release asset
-        run: cp target/release/guess-game guess-game-linux
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-binary
-          path: guess-game-linux
 
       - name: Commit version bump and tag
         run: |
@@ -47,6 +37,23 @@ jobs:
           git commit -m "chore: bump version to v${{ steps.bump.outputs.version }} [skip ci]"
           git tag "v${{ steps.bump.outputs.version }}"
           git push origin main --tags
+
+  build-linux:
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ needs.prepare-release.outputs.version }}
+      - uses: ./.github/actions/setup
+      - name: Build release binary
+        run: cargo build --release --verbose
+      - name: Prepare Linux release asset
+        run: cp target/release/guess-game guess-game-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binary
+          path: guess-game-linux
 
   build-macos:
     needs: prepare-release
@@ -66,7 +73,7 @@ jobs:
           path: guess-game-macos
 
   publish-release:
-    needs: [prepare-release, build-macos]
+    needs: [prepare-release, build-linux, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
