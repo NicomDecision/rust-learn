@@ -115,7 +115,7 @@ Create and start an **ARM64 (`arm64-v8a`) emulator** in Android Studio's **Devic
 Build the Rust library, package the debug APK, and install it on the connected emulator or device:
 
 ```bash
-(cd android-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
+(cd mobile-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
 ./android/gradlew -p android :app:installDebug
 ```
 
@@ -130,7 +130,7 @@ To only build the APK without installing it, use `./android/gradlew -p android :
 `:app:install` is not a task. Gradle only provides `:app:installDebug` here; use these commands to build and install the non-debuggable release variant:
 
 ```bash
-(cd android-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
+(cd mobile-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
 ./android/gradlew -p android :app:assembleRelease
 "$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk
 ```
@@ -139,7 +139,7 @@ The local release APK uses Android's debug signing key so it can be installed fo
 
 The APK includes only `arm64-v8a` native libraries. Use an ARM64 emulator image or ARM64 device; x86_64 emulators are not supported by this build. The Gradle message "Unable to strip ... libraries" is harmless when the build continues. `No connected devices` means start the emulator or connect and authorize a device, then rerun the install command.
 
-Android uses a separate `android-rust` crate pinned to the GPUI Kit/mobile versions required by the experimental Android backend. The desktop app remains on GPUI Kit 0.12.0. Validate rendering and touch behavior on a device before relying on this mobile build.
+Android uses a separate `mobile-rust` crate pinned to the GPUI Kit/mobile versions required by the experimental Android backend. The desktop app remains on GPUI Kit 0.12.0. Validate rendering and touch behavior on a device before relying on this mobile build.
 
 ## iOS
 
@@ -161,8 +161,8 @@ Linux can run the app's Rust tests and cross-check the iOS Simulator Rust target
 
 ```bash
 rustup target add aarch64-apple-ios-sim
-cargo test --manifest-path android-rust/Cargo.toml
-cargo check --manifest-path android-rust/Cargo.toml \
+cargo test --manifest-path mobile-rust/Cargo.toml
+cargo check --manifest-path mobile-rust/Cargo.toml \
   --lib --target aarch64-apple-ios-sim
 ```
 
@@ -181,7 +181,7 @@ cargo test
 guess-game/
 ├── Cargo.toml
 ├── android/                 # Android Gradle APK host
-├── android-rust/            # GPUI Android native library
+├── mobile-rust/             # GPUI mobile native library
 │   └── src/android_gui.rs   # Touch-first Android GPUI frontend
 ├── src/
 │   ├── main.rs            # GUI binary entry point

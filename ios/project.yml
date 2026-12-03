@@ -69,22 +69,32 @@ targets:
           - "-framework"
           - "CoreMotion"
           - "-ObjC"
-        "GUESS_GAME_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../android-rust/target/aarch64-apple-ios-sim/debug/libguess_game.a"
+        "GUESS_GAME_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../mobile-rust/target/aarch64-apple-ios-sim/debug/libguess_game.a"
       configs:
         Release:
-          "GUESS_GAME_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../android-rust/target/aarch64-apple-ios-sim/release/libguess_game.a"
+          "GUESS_GAME_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../mobile-rust/target/aarch64-apple-ios-sim/release/libguess_game.a"
     preBuildScripts:
       - name: Build Rust static library
         script: |
           set -euo pipefail
+          RUST_PROJECT_DIR="${PROJECT_DIR}/../mobile-rust"
+          CARGO_TARGET_DIR="${RUST_PROJECT_DIR}/target"
+          export CARGO_TARGET_DIR
+          cd "${RUST_PROJECT_DIR}"
           RUST_TARGET=aarch64-apple-ios-sim
           if [ "${CONFIGURATION}" = "Release" ]; then
             CARGO_PROFILE=--release
+            PROFILE_DIR=release
           else
             CARGO_PROFILE=
+            PROFILE_DIR=debug
           fi
           rustup target add "${RUST_TARGET}"
-          cargo build --manifest-path "${PROJECT_DIR}/../android-rust/Cargo.toml" \
-            --lib --target "${RUST_TARGET}" ${CARGO_PROFILE}
+          cargo build --lib --target "${RUST_TARGET}" ${CARGO_PROFILE}
+          STATIC_LIB="${CARGO_TARGET_DIR}/${RUST_TARGET}/${PROFILE_DIR}/libguess_game.a"
+          if [ ! -f "${STATIC_LIB}" ]; then
+            echo "Rust build did not produce expected static library: ${STATIC_LIB}" >&2
+            exit 1
+          fi
         shell: /bin/bash
         basedOnDependencyAnalysis: false

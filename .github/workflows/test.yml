@@ -22,9 +22,9 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup
         with:
-          workspaces: android-rust -> target
+          workspaces: mobile-rust -> target
       - name: Run Android tests
-        working-directory: android-rust
+        working-directory: mobile-rust
         run: cargo test --verbose
 
   check-ios-linux:
@@ -37,9 +37,9 @@ jobs:
           targets: aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: android-rust -> target
+          workspaces: mobile-rust -> target
       - name: Check iOS simulator target
-        run: cargo check --manifest-path android-rust/Cargo.toml --lib --target aarch64-apple-ios-sim
+        run: cargo check --manifest-path mobile-rust/Cargo.toml --lib --target aarch64-apple-ios-sim
 
   build-ios-simulator:
     name: iOS Simulator app build
@@ -51,11 +51,16 @@ jobs:
           targets: aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: android-rust -> target
+          workspaces: mobile-rust -> target
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate --spec project.yml
+      - name: Build Rust static library
+        run: |
+          cargo build --manifest-path mobile-rust/Cargo.toml \
+            --lib --target aarch64-apple-ios-sim --target-dir mobile-rust/target
+          test -f mobile-rust/target/aarch64-apple-ios-sim/debug/libguess_game.a
       - name: Build iOS Simulator app
         run: xcodebuild -project ios/GuessGame.xcodeproj -scheme GuessGame -destination 'generic/platform=iOS Simulator' -configuration Debug CODE_SIGNING_ALLOWED=NO build
