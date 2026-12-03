@@ -159,5 +159,6 @@ jobs:
             dist/linux-binary/guess-game-linux \
             dist/macos-binary/guess-game-macos \
             dist/android-apk/guess-game-android-arm64.apk \
+            dist/ios-device-ipa/guess-game-ios-unsigned.ipa \
             --title "v${{ needs.prepare-release.outputs.version }}" \
             --generate-notes

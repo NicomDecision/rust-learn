@@ -34,21 +34,21 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios-sim
+          targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: mobile-rust -> target
-      - name: Check iOS simulator target
-        run: cargo check --manifest-path mobile-rust/Cargo.toml --lib --target aarch64-apple-ios-sim
+      - name: Check iOS device target
+        run: cargo check --manifest-path mobile-rust/Cargo.toml --lib --target aarch64-apple-ios
 
-  build-ios-simulator:
-    name: iOS Simulator app build
+  build-ios-ipa:
+    name: Unsigned iOS device IPA
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios-sim
+          targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: mobile-rust -> target
@@ -57,10 +57,19 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate --spec project.yml
-      - name: Build Rust static library
+      - name: Build unsigned iOS app
         run: |
-          cargo build --manifest-path mobile-rust/Cargo.toml \
-            --lib --target aarch64-apple-ios-sim --target-dir mobile-rust/target
-          test -f mobile-rust/target/aarch64-apple-ios-sim/debug/libguess_game.a
-      - name: Build iOS Simulator app
-        run: xcodebuild -project ios/GuessGame.xcodeproj -scheme GuessGame -destination 'generic/platform=iOS Simulator' -configuration Debug CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project ios/GuessGame.xcodeproj \
+            -scheme GuessGame \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO build
+          test -d ios/build/Build/Products/Release-iphoneos/GuessGame.app
+          mkdir Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/GuessGame.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload guess-game-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-device-ipa
+          path: guess-game-ios-unsigned.ipa

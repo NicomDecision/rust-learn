@@ -145,28 +145,28 @@ Android uses a separate `mobile-rust` crate pinned to the GPUI Kit/mobile versio
 
 The iOS app reuses the mobile game UI and embeds it in a small UIKit host. A macOS machine with Xcode 15+ is required to build the app; Linux cannot run Xcode or the iOS Simulator.
 
-On macOS, install XcodeGen and the Rust simulator target, then build:
+On macOS, install XcodeGen and the Rust iOS device target, then build the unsigned app:
 
 ```bash
 brew install xcodegen
-rustup target add aarch64-apple-ios-sim
+rustup target add aarch64-apple-ios
 (cd ios && xcodegen generate --spec project.yml)
 xcodebuild -project ios/GuessGame.xcodeproj \
   -scheme GuessGame \
-  -destination 'generic/platform=iOS Simulator' \
+  -destination 'generic/platform=iOS' \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-Linux can run the app's Rust tests and cross-check the iOS Simulator Rust target, but cannot package or launch the `.app`:
+Linux can run the app's Rust tests and cross-check the iOS device Rust target, but cannot package or launch the `.app`:
 
 ```bash
-rustup target add aarch64-apple-ios-sim
+rustup target add aarch64-apple-ios
 cargo test --manifest-path mobile-rust/Cargo.toml
 cargo check --manifest-path mobile-rust/Cargo.toml \
-  --lib --target aarch64-apple-ios-sim
+  --lib --target aarch64-apple-ios
 ```
 
-CI runs the Linux cross-check and builds the Simulator app on macOS. This is not a signed device build or a TestFlight archive.
+CI cross-checks the iOS device Rust target, and GitHub Releases include an unsigned device `.ipa`. It needs Apple code signing before installation on an iPhone and cannot run in the Simulator. It is not a TestFlight archive.
 
 ## Testing
 
