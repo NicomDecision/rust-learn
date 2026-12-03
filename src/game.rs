@@ -88,6 +88,72 @@ impl GameState {
 mod tests {
   use super::*;
 
+  fn state_with(remaining: Vec<u8>) -> GameState {
+    GameState {
+      remaining,
+      guessed: Vec::new(),
+      attempts: 0,
+    }
+  }
+
+  #[test]
+  fn guess_out_of_range_does_not_change_state() {
+    let mut state = state_with(vec![1, 10]);
+
+    assert_eq!(state.guess(11), GuessResult::OutOfRange);
+    assert_eq!(state.remaining, vec![1, 10]);
+    assert!(state.guessed.is_empty());
+    assert_eq!(state.attempts, 0);
+  }
+
+  #[test]
+  fn guess_already_guessed_does_not_change_attempt_count() {
+    let mut state = state_with(vec![10]);
+    state.guessed.push(10);
+
+    assert_eq!(state.guess(10), GuessResult::AlreadyGuessed);
+    assert_eq!(state.guessed, vec![10]);
+    assert_eq!(state.attempts, 0);
+  }
+
+  #[test]
+  fn guess_correct_reports_remaining_targets() {
+    let mut state = state_with(vec![4, 10]);
+
+    assert_eq!(state.guess(10), GuessResult::Correct { left: 1 });
+    assert_eq!(state.remaining, vec![4]);
+    assert_eq!(state.guessed, vec![10]);
+    assert_eq!(state.attempts, 1);
+  }
+
+  #[test]
+  fn guess_wrong_records_attempt() {
+    let mut state = state_with(vec![4]);
+
+    assert_eq!(state.guess(0), GuessResult::Wrong);
+    assert_eq!(state.remaining, vec![4]);
+    assert_eq!(state.guessed, vec![0]);
+    assert_eq!(state.attempts, 1);
+  }
+
+  #[test]
+  fn guess_won_reports_attempt_count_at_limit() {
+    let mut state = state_with(vec![10]);
+
+    assert_eq!(state.guess(10), GuessResult::Won { attempts: 1 });
+    assert!(state.remaining.is_empty());
+    assert_eq!(state.guessed, vec![10]);
+    assert_eq!(state.attempts, 1);
+  }
+
+  #[test]
+  fn guesses_accept_zero_and_ten_boundaries() {
+    let mut state = state_with(vec![0, 10]);
+
+    assert_eq!(state.guess(0), GuessResult::Correct { left: 1 });
+    assert_eq!(state.guess(10), GuessResult::Won { attempts: 2 });
+  }
+
   #[test]
   fn test_gen_numbers_1() {
     let result = gen_numbers(1);

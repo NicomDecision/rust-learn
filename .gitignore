@@ -1,1 +1,7 @@
 /target
+/android/**/build/
+/android/**/release/
+/android/app/src/main/jniLibs
+android-rust/target/
+android/.idea/
+android/.gradle/

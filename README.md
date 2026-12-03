@@ -28,7 +28,7 @@ Skip the difficulty menu with `--limit` (`-l`), from `1` to `10`:
 cargo run -- --limit 3
 
 # CLI
-cargo run -- --interface cli --limit 3
+cargo run -- --cli --limit 3
 ```
 
 ## Requirements
@@ -54,6 +54,93 @@ Or run directly:
 ./target/release/guess-game
 ```
 
+## Android
+
+The Android app uses the GPUI mobile host and a touch-first game screen. The steps below target Linux.
+
+### Install tools
+
+1. Install Java 17:
+
+   ```bash
+   sudo apt update
+   sudo apt install openjdk-17-jdk
+   ```
+
+2. Install [Android Studio](https://developer.android.com/studio). In **Tools > SDK Manager**, install:
+   - Android SDK Platform 35
+   - Android SDK Build-Tools 35.0.0
+   - NDK (Side by side) 27.2.12479018
+   - Android SDK Command-line Tools (latest)
+   - Android Emulator
+
+   Or install these packages with `sdkmanager` after installing the command-line tools:
+
+   ```bash
+   sdkmanager --licenses
+   sdkmanager \
+     "platform-tools" \
+     "platforms;android-35" \
+     "build-tools;35.0.0" \
+     "ndk;27.2.12479018" \
+     "emulator" \
+     "system-images;android-35;google_apis;arm64-v8a"
+   ```
+
+3. Set the SDK environment variables. Change the path if your SDK is elsewhere:
+
+   ```bash
+   export ANDROID_HOME="$HOME/Android/Sdk"
+   export ANDROID_SDK_ROOT="$ANDROID_HOME"
+   export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin"
+   ```
+
+   Add these lines to `~/.bashrc` to keep them in new terminals. Accept SDK licenses with `sdkmanager --licenses` if not already done.
+
+4. Install the Rust Android target and `cargo-ndk`:
+
+   ```bash
+   rustup target add aarch64-linux-android
+   cargo install cargo-ndk --locked
+   ```
+
+### Build, install, and launch
+
+Create and start an **ARM64 (`arm64-v8a`) emulator** in Android Studio's **Device Manager**, or connect an ARM64 Android device with USB debugging enabled. Check that Android sees it:
+
+```bash
+"$ANDROID_HOME/platform-tools/adb" devices
+```
+
+Build the Rust library, package the debug APK, and install it on the connected emulator or device:
+
+```bash
+(cd android-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
+./android/gradlew -p android :app:installDebug
+```
+
+Launch it from the Android app launcher, or run:
+
+```bash
+"$ANDROID_HOME/platform-tools/adb" shell monkey -p com.nicomua.guessgame 1
+```
+
+To only build the APK without installing it, use `./android/gradlew -p android :app:assembleDebug`. The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`; install it later with `"$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Releases include the same APK as `guess-game-android-arm64.apk`. This debug APK is for sideloading and testing, not Google Play distribution.
+
+`:app:install` is not a task. Gradle only provides `:app:installDebug` here; use these commands to build and install the non-debuggable release variant:
+
+```bash
+(cd android-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
+./android/gradlew -p android :app:assembleRelease
+"$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk
+```
+
+The local release APK uses Android's debug signing key so it can be installed for testing. Do not distribute it as a production release; configure a private release key for that.
+
+The APK includes only `arm64-v8a` native libraries. Use an ARM64 emulator image or ARM64 device; x86_64 emulators are not supported by this build. The Gradle message "Unable to strip ... libraries" is harmless when the build continues. `No connected devices` means start the emulator or connect and authorize a device, then rerun the install command.
+
+Android uses a separate `android-rust` crate pinned to the GPUI Kit/mobile versions required by the experimental Android backend. The desktop app remains on GPUI Kit 0.12.0. Validate rendering and touch behavior on a device before relying on this mobile build.
+
 ## Testing
 
 ```bash
@@ -66,6 +153,9 @@ cargo test
 ```
 guess-game/
 ├── Cargo.toml
+├── android/                 # Android Gradle APK host
+├── android-rust/            # GPUI Android native library
+│   └── src/android_gui.rs   # Touch-first Android GPUI frontend
 ├── src/
 │   ├── main.rs            # GUI binary entry point
 │   ├── lib.rs             # Library root
