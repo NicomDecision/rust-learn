@@ -233,7 +233,13 @@ impl GuessGameApp {
       _ => unreachable!(),
     };
 
-    let mut guessed_numbers = div().flex().flex_wrap().justify_center().gap_2();
+    let mut guessed_numbers = div()
+      .h(px(80.0))
+      .flex()
+      .flex_wrap()
+      .items_center()
+      .justify_center()
+      .gap_2();
     for number in &state.guessed {
       guessed_numbers = guessed_numbers.child(
         div()
