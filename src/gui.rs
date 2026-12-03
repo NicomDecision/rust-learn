@@ -120,7 +120,7 @@ impl GuessGameApp {
         _ => {}
       },
       Screen::Playing { .. } => {
-        guess_to_submit = key.parse::<u8>().ok().filter(|number| *number <= 9);
+        guess_to_submit = key.parse::<u8>().ok().filter(|number| *number <= 10);
       }
       Screen::Won { .. } => match key {
         "enter" | "y" => next_screen = Some(Screen::Splash { selected: 0 }),
@@ -373,7 +373,7 @@ impl GuessGameApp {
         div()
           .text_sm()
           .text_color(rgb(palette.hint))
-          .child("Tap a number to guess, or press 0-9"),
+          .child("Tap a number to guess, or press 0-10"),
       )
       .into_any_element()
   }

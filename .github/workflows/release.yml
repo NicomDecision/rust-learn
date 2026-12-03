@@ -9,7 +9,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   prepare-release:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write

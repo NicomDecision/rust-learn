@@ -28,7 +28,7 @@ Skip the difficulty menu with `--limit` (`-l`), from `1` to `10`:
 cargo run -- --limit 3
 
 # CLI
-cargo run -- --interface cli --limit 3
+cargo run -- --cli --limit 3
 ```
 
 ## Requirements
