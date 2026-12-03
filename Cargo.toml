@@ -9,6 +9,5 @@ description = "Number-guessing game with selectable GPUI desktop and Ratatui ter
 clap = { version = "4", features = ["derive"] }
 rand = "0.10.4"
 crossterm = "0.29.0"
-gpui = { package = "gpui-unofficial", version = "1.30.2" }
-gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "1.30.2", features = ["wayland", "x11"] }
+gpui-kit = "0.12.0"
 ratatui = "0.30.2"

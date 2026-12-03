@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use gpui::{App, Bounds, Focusable, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use guess_game::{cli, gui};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -31,33 +31,34 @@ fn main() {
     return;
   }
 
-  application().run(move |cx: &mut App| {
-    let bounds = Bounds::centered(None, size(px(720.0), px(520.0)), cx);
-    cx.open_window(
-      WindowOptions {
+  application()
+    .with_assets(gpui_kit::assets::Assets)
+    .run(move |cx: &mut App| {
+      gpui_kit::init(cx);
+      gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+      let bounds = Bounds::centered(None, size(px(720.0), px(520.0)), cx);
+      let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         show: true,
-        ..Default::default()
-      },
-      |window, cx| {
-        let view = cx.new(|cx| gui::GuessGameApp::new(args.limit, cx));
-        window.focus(&view.read(cx).focus_handle(cx), cx);
+        ..gpui_kit::component::TitleBar::window_options()
+      };
+      gpui_kit::open_window(window_options, cx, |window, cx| {
+        let view = cx.new(|cx| gui::GuessGameApp::new(args.limit, window, cx));
         view
-      },
-    )
-    .expect("failed to open game window");
-  });
+      })
+      .expect("failed to open game window");
+    });
 }
 
 #[cfg(target_os = "linux")]
-fn application() -> gpui::Application {
-  use gpui::{GraphicalEnvironment, WindowingModes, WindowingRequest};
+fn application() -> gpui_kit::Application {
+  use gpui_kit::{GraphicalEnvironment, WindowingModes, WindowingRequest};
 
-  gpui_platform::linux(WindowingModes::WAYLAND | WindowingModes::X11)
+  gpui_kit::platform::linux(WindowingModes::WAYLAND | WindowingModes::X11)
     .with_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn application() -> gpui::Application {
-  gpui_platform::application()
+fn application() -> gpui_kit::Application {
+  gpui_kit::application()
 }

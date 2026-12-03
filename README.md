@@ -2,7 +2,7 @@
 
 One binary provides **two interfaces** for the number-guessing game:
 
-- **Desktop GUI** built with GPUI (default).
+- **Desktop GUI** built with GPUI Kit (default).
 - **Terminal CLI** built with Ratatui.
 
 Select the interface with `--interface gui` or `--interface cli`. Both share the same game logic and support Easy, Medium, and Hard modes.
@@ -69,7 +69,7 @@ guess-game/
 │   ├── main.rs            # GUI binary entry point
 │   ├── lib.rs             # Library root
 │   ├── game.rs            # Game logic, modes, and unit tests
-│   ├── gui.rs             # GPUI frontend
+│   ├── gui.rs             # GPUI Kit frontend
 │   └── cli.rs             # Ratatui frontend
 └── target/
 ```
@@ -78,5 +78,5 @@ guess-game/
 
 - [`rand`](https://crates.io/crates/rand) - Random number generation
 - [`clap`](https://crates.io/crates/clap) - Command-line argument parsing
-- [`gpui`](https://github.com/zed-industries/zed) - Desktop GUI (pinned Zed source)
+- [`gpui-kit`](https://github.com/longbridge/gpui-kit) - Desktop GUI components and GPUI runtime
 - [`ratatui`](https://crates.io/crates/ratatui) and [`crossterm`](https://crates.io/crates/crossterm) - Terminal CLI
