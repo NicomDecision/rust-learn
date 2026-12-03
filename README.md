@@ -116,7 +116,7 @@ Build the Rust library, package the debug APK, and install it on the connected e
 
 ```bash
 (cd android-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
-  ./android/gradlew -p android :app:installDebug
+./android/gradlew -p android :app:installDebug
 ```
 
 Launch it from the Android app launcher, or run:
@@ -126,6 +126,16 @@ Launch it from the Android app launcher, or run:
 ```
 
 To only build the APK without installing it, use `./android/gradlew -p android :app:assembleDebug`. The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`; install it later with `"$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Releases include the same APK as `guess-game-android-arm64.apk`. This debug APK is for sideloading and testing, not Google Play distribution.
+
+`:app:install` is not a task. Gradle only provides `:app:installDebug` here; use these commands to build and install the non-debuggable release variant:
+
+```bash
+(cd android-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
+./android/gradlew -p android :app:assembleRelease
+"$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk
+```
+
+The local release APK uses Android's debug signing key so it can be installed for testing. Do not distribute it as a production release; configure a private release key for that.
 
 The APK includes only `arm64-v8a` native libraries. Use an ARM64 emulator image or ARM64 device; x86_64 emulators are not supported by this build. The Gradle message "Unable to strip ... libraries" is harmless when the build continues. `No connected devices` means start the emulator or connect and authorize a device, then rerun the install command.
 

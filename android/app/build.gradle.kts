@@ -17,4 +17,10 @@ android {
     }
     manifestPlaceholders["nativeLibraryName"] = "guess_game"
   }
+
+  buildTypes {
+    getByName("release") {
+      signingConfig = signingConfigs.getByName("debug")
+    }
+  }
 }

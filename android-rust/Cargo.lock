@@ -2977,6 +2977,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-mobile",
+ "jni",
  "log",
  "rand 0.10.4",
 ]

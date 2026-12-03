@@ -17,4 +17,5 @@ rand = "0.10.4"
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/longbridge/gpui-mobile", rev = "0b882efdac7f524e0bb0b1d4c886b2aa752f9f20" }
+jni = "0.22.4"
 log = "0.4"

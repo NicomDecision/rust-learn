@@ -4,8 +4,10 @@
   <application
     android:allowBackup="false"
     android:hardwareAccelerated="true"
+    android:icon="@mipmap/ic_launcher"
     android:label="Guess the Number"
-    android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    android:roundIcon="@mipmap/ic_launcher"
+    android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
     <activity
       android:name="android.app.NativeActivity"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
