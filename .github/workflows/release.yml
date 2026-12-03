@@ -88,6 +88,7 @@ jobs:
         with:
           ref: v${{ needs.prepare-release.outputs.version }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release --verbose
       - name: Prepare macOS release asset
@@ -130,9 +131,9 @@ jobs:
       - name: Assemble Android APK
         env:
           APP_VERSION: ${{ needs.prepare-release.outputs.version }}
-        run: gradle --no-daemon -p android :app:assembleDebug
+        run: gradle --no-daemon --build-cache -p android :app:assembleRelease
       - name: Prepare Android release asset
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk guess-game-android-arm64.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk guess-game-android-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
