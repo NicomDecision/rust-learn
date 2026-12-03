@@ -1,3 +1,4 @@
+use crate::gui_theme;
 use crate::game::{GameState, GuessResult, MODES};
 use gpui::{
   Context, FontWeight, HighlightStyle, Render, StyledText, Window, div, prelude::*, px, rgb,
@@ -10,7 +11,6 @@ use gpui_kit::component::{
 const TITLE_ART: &str = include_str!("../../src/splash_title.txt");
 const SUN_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>"#;
 const MOON_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg>"#;
-const LIGHT_TITLE_COLORS: [u32; 4] = [0x6d28d9, 0x1d4ed8, 0x0f766e, 0xbe185d];
 const COIN_ROTATION_FRAMES: u16 = 120;
 const COIN_PIXELS: [&str; 7] = [
   "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
@@ -41,16 +41,18 @@ pub struct AndroidGuessGame {
 
 impl AndroidGuessGame {
   pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let dark = Theme::global(cx).is_dark();
     #[cfg(target_os = "android")]
-    if let Some(window) =
-      gpui_mobile::android::jni::platform().and_then(|platform| platform.primary_window())
     {
-      window.set_appearance(if dark {
-        gpui_mobile::android::window::WindowAppearance::Dark
-      } else {
-        gpui_mobile::android::window::WindowAppearance::Light
-      });
+      let dark = Theme::global(cx).is_dark();
+      if let Some(window) =
+        gpui_mobile::android::jni::platform().and_then(|platform| platform.primary_window())
+      {
+        window.set_appearance(if dark {
+          gpui_mobile::android::window::WindowAppearance::Dark
+        } else {
+          gpui_mobile::android::window::WindowAppearance::Light
+        });
+      }
     }
 
     let this = Self {
@@ -191,13 +193,13 @@ impl AndroidGuessGame {
     &self,
     number: u8,
     guessed: bool,
-    dark: bool,
+    palette: gui_theme::GuiPalette,
     cx: &mut Context<Self>,
   ) -> impl IntoElement {
     let color = if guessed {
-      if dark { 0x30313e } else { 0xe2e8f0 }
+      palette.disabled_surface
     } else {
-      if dark { 0x292b38 } else { 0xffffff }
+      palette.surface
     };
     div()
       .id(("guess", usize::from(number)))
@@ -208,27 +210,19 @@ impl AndroidGuessGame {
       .justify_center()
       .rounded_md()
       .border_1()
-      .border_color(rgb(if guessed {
-        color
-      } else if dark {
-        0x6d5bd0
-      } else {
-        0x8b78df
-      }))
+      .border_color(rgb(if guessed { color } else { palette.accent }))
       .bg(rgb(color))
-      .text_color(rgb(if guessed && !dark {
-        0x64748b
-      } else if dark {
-        0xffffff
+      .text_color(rgb(if guessed {
+        palette.disabled_foreground
       } else {
-        0x30245b
+        palette.foreground
       }))
       .text_size(px(26.0))
       .font_weight(FontWeight::BLACK)
       .when(!guessed, |button| {
         button
           .cursor_pointer()
-          .active(|style| style.bg(rgb(if dark { 0x4c3e8a } else { 0xe9e3ff })))
+          .active(|style| style.bg(rgb(palette.accent)))
       })
       .child(number.to_string())
       .when(!guessed, |button| {
@@ -261,9 +255,10 @@ impl Render for AndroidGuessGame {
     }
 
     let dark = Theme::global(cx).is_dark();
+    let palette = gui_theme::GuiPalette::new(dark);
     #[cfg(target_os = "android")]
     gpui_mobile::set_system_chrome(&gpui_mobile::SystemChromeStyle {
-      status_bar_color: Some(if dark { 0x181a20 } else { 0xf5f7fb }),
+      status_bar_color: Some(palette.background),
       status_bar_style: if dark {
         gpui_mobile::StatusBarContentStyle::Light
       } else {
@@ -286,16 +281,7 @@ impl Render for AndroidGuessGame {
             return None;
           }
           let wave = ((current_column as u64 + self.tick / 5) % 24) as i16;
-          let brightness = if wave < 12 {
-            70 + wave * 15
-          } else {
-            250 - (wave - 12) * 15
-          } as u8;
-          let color = if dark {
-            ((brightness as u32) << 16) | ((brightness as u32) << 8) | 0xff
-          } else {
-            LIGHT_TITLE_COLORS[(wave as usize / 6) % LIGHT_TITLE_COLORS.len()]
-          };
+          let color = gui_theme::title_wave_color(dark, wave);
           Some((
             start..start + ch.len_utf8(),
             HighlightStyle {
@@ -317,7 +303,7 @@ impl Render for AndroidGuessGame {
             .items_center()
             .justify_center()
             .rounded_md()
-            .bg(rgb(0x365d9d))
+            .bg(rgb(gui_theme::PRIMARY))
             .text_color(rgb(0xffffff))
             .cursor_pointer()
             .child(format!("{}", mode.name))
@@ -347,9 +333,9 @@ impl Render for AndroidGuessGame {
           .child(modes)
       }
       Screen::Playing { state, message } => {
-        let accent = if dark { 0xa78bfa } else { 0x6d5bd0 };
-        let panel = if dark { 0x222431 } else { 0xffffff };
-        let muted = if dark { 0xb8c0cc } else { 0x596579 };
+        let accent = palette.accent;
+        let panel = palette.surface;
+        let muted = palette.muted;
         let mut guessed_numbers = div().flex().flex_wrap().gap_2();
         for number in &state.guessed {
           guessed_numbers = guessed_numbers.child(
@@ -361,9 +347,9 @@ impl Render for AndroidGuessGame {
               .justify_center()
               .rounded_md()
               .border_1()
-              .border_color(rgb(if dark { 0x514575 } else { 0xd8d2ed }))
+              .border_color(rgb(palette.border))
               .bg(rgb(if dark { 0x303142 } else { 0xf3f1fa }))
-              .text_color(rgb(if dark { 0xe4ddff } else { 0x45377b }))
+              .text_color(rgb(palette.accent))
               .font_weight(FontWeight::BOLD)
               .child(number.to_string()),
           );
@@ -399,7 +385,7 @@ impl Render for AndroidGuessGame {
                 div()
                   .text_size(px(48.0))
                   .font_weight(FontWeight::BLACK)
-                  .text_color(rgb(if dark { 0xffffff } else { 0x24134f }))
+                  .text_color(rgb(palette.foreground))
                   .child(state.remaining.len().to_string()),
               ),
           );
@@ -411,7 +397,7 @@ impl Render for AndroidGuessGame {
           .p(px(12.0))
           .rounded_md()
           .border_1()
-          .border_color(rgb(if dark { 0x454052 } else { 0xd8d2ed }))
+          .border_color(rgb(palette.border))
           .bg(rgb(panel))
           .child(remaining)
           .child(
@@ -440,7 +426,8 @@ impl Render for AndroidGuessGame {
         for start in [0_u8, 4, 8] {
           let mut row = div().flex().gap_2();
           for number in start..=(start + 3).min(10) {
-            row = row.child(self.number_button(number, state.guessed.contains(&number), dark, cx));
+            row =
+              row.child(self.number_button(number, state.guessed.contains(&number), palette, cx));
           }
           number_pad = number_pad.child(row);
         }
@@ -467,7 +454,7 @@ impl Render for AndroidGuessGame {
           .items_center()
           .justify_center()
           .rounded_md()
-          .bg(rgb(0x365d9d))
+          .bg(rgb(gui_theme::PRIMARY))
           .text_color(rgb(0xffffff))
           .cursor_pointer()
           .child("Play again")
@@ -530,8 +517,8 @@ impl Render for AndroidGuessGame {
       .size_full()
       .flex()
       .flex_col()
-      .bg(rgb(if dark { 0x181a20 } else { 0xf5f7fb }))
-      .text_color(rgb(if dark { 0xffffff } else { 0x172033 }))
+      .bg(rgb(palette.background))
+      .text_color(rgb(palette.foreground))
       .child(
         div()
           .w_full()

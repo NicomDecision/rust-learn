@@ -1,5 +1,7 @@
 mod android_gui;
+
 mod game;
+mod gui_theme;
 
 #[cfg(target_os = "android")]
 use gpui::{App, Application, WindowOptions, prelude::*};
