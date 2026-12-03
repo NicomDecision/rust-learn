@@ -1,19 +1,13 @@
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use guess_game::{cli, gui};
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Interface {
-  Gui,
-  Cli,
-}
 
 #[derive(Parser)]
 #[command(about = "A number-guessing game")]
 struct Args {
-  /// Interface to run
-  #[arg(long, value_enum, default_value = "gui")]
-  interface: Interface,
+  /// Run in CLI mode
+  #[arg(short, long)]
+  cli: bool,
 
   /// Number of unique numbers to guess (1-10); skips difficulty menu
   #[arg(short, long, value_parser = clap::value_parser!(u8).range(1..=10))]
@@ -23,7 +17,7 @@ struct Args {
 fn main() {
   let args = Args::parse();
 
-  if matches!(args.interface, Interface::Cli) {
+  if matches!(args.cli, true) {
     if let Err(error) = cli::run(args.limit) {
       eprintln!("Application error: {error}");
       std::process::exit(1);

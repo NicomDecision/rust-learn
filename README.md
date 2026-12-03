@@ -5,7 +5,7 @@ One binary provides **two interfaces** for the number-guessing game:
 - **Desktop GUI** built with GPUI Kit (default).
 - **Terminal CLI** built with Ratatui.
 
-Select the interface with `--interface gui` or `--interface cli`. Both share the same game logic and support Easy, Medium, and Hard modes.
+To run the CLI interface, use the `--cli` flag.
 
 ![Guess the Number](assets/game.png)
 
@@ -45,10 +45,11 @@ cargo build --release
 cargo run
 
 # Run the CLI
-cargo run -- --interface cli
+cargo run -- --cli
 ```
 
 Or run directly:
+
 ```bash
 ./target/release/guess-game
 ```

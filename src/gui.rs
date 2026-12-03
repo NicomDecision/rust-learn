@@ -2,7 +2,7 @@ use crate::game::{GameState, GuessResult, MODES};
 use gpui_kit::{
   component::{
     Sizable, TitleBar,
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::Button,
     input::{Input, InputEvent, InputState},
     theme::{Theme, ThemeMode},
   },
@@ -212,30 +212,27 @@ impl GuessGameApp {
 
     for (index, mode) in MODES.iter().enumerate() {
       let background = if index == selected {
-        rgb(0xffffff)
+        rgb(0x365d9d)
       } else {
-        rgb(palette.secondary)
+        rgb(palette.menu_background)
       };
-      let button = Button::new(("mode", index))
-        .label(mode.name)
-        .custom(
-          ButtonCustomVariant::new(cx)
-            .color(background.into())
-            .foreground(
-              rgb(if index == selected {
-                0xffffff
-              } else {
-                palette.menu_foreground
-              })
-              .into(),
-            )
-            .hover(background.into())
-            .active(background.into()),
-        )
+      let button = div()
+        .id(("mode", index))
         .w(px(220.0))
         .h(px(44.0))
+        .flex()
+        .justify_center()
+        .items_center()
+        .rounded_md()
+        .bg(background)
+        .text_color(rgb(if index == selected {
+          0xffffff
+        } else {
+          palette.menu_foreground
+        }))
         .text_lg()
-        .rounded(px(4.0));
+        .cursor_pointer()
+        .child(mode.name);
       let mode_limit = mode.limit;
       menu = menu.child(button.on_click(cx.listener(move |this, _, window, cx| {
         this.start_game(mode_limit, window, cx);
@@ -286,13 +283,6 @@ impl GuessGameApp {
       .bg(rgb(palette.background))
       .child(
         div()
-          .text_2xl()
-          .font_weight(FontWeight::BOLD)
-          .text_color(rgb(palette.foreground))
-          .child("GUESSING GAME"),
-      )
-      .child(
-        div()
           .text_lg()
           .text_color(rgb(palette.secondary))
           .child(message.clone()),
@@ -322,6 +312,7 @@ impl GuessGameApp {
             Input::new(&self.input_state)
               .appearance(false)
               .w_full()
+              .bg(rgb(palette.surface))
               .text_xl()
               .text_color(rgb(palette.foreground)),
           ),
