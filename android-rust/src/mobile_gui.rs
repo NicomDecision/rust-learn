@@ -1,5 +1,5 @@
-use crate::gui_theme;
 use crate::game::{GameState, GuessResult, MODES};
+use crate::gui_theme;
 use gpui::{
   Context, FontWeight, HighlightStyle, Render, StyledText, Window, div, prelude::*, px, rgb,
 };
@@ -31,7 +31,7 @@ enum Screen {
   Won { attempts: usize },
 }
 
-pub struct AndroidGuessGame {
+pub struct MobileGuessGame {
   screen: Screen,
   title_art: String,
   tick: u64,
@@ -39,7 +39,7 @@ pub struct AndroidGuessGame {
   theme_override: bool,
 }
 
-impl AndroidGuessGame {
+impl MobileGuessGame {
   pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
     #[cfg(target_os = "android")]
     {
@@ -231,7 +231,7 @@ impl AndroidGuessGame {
   }
 }
 
-impl Render for AndroidGuessGame {
+impl Render for MobileGuessGame {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     if matches!(self.screen, Screen::Difficulty) && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {

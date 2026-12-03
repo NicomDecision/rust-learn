@@ -3,13 +3,14 @@
 
   <application
     android:allowBackup="false"
+    android:enableOnBackInvokedCallback="true"
     android:hardwareAccelerated="true"
     android:icon="@mipmap/ic_launcher"
     android:label="Guess the Number"
     android:roundIcon="@mipmap/ic_launcher"
     android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
     <activity
-      android:name="android.app.NativeActivity"
+      android:name=".MainActivity"
       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
       android:exported="true"
       android:windowSoftInputMode="adjustResize">

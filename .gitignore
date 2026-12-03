@@ -5,3 +5,5 @@
 android-rust/target/
 android/.idea/
 android/.gradle/
+/ios/GuessGame.xcodeproj/
+/ios/build/

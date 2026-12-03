@@ -1,10 +1,13 @@
-mod android_gui;
+mod mobile_gui;
 
 mod game;
 mod gui_theme;
 
 #[cfg(target_os = "android")]
 use gpui::{App, Application, WindowOptions, prelude::*};
+
+#[cfg(target_os = "ios")]
+use gpui::{App, WindowOptions, prelude::*};
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -42,7 +45,7 @@ fn android_main(app: android_activity::AndroidApp) {
         ..Default::default()
       },
       |window, cx| {
-        let content = cx.new(|cx| android_gui::AndroidGuessGame::new(window, cx));
+        let content = cx.new(|cx| mobile_gui::MobileGuessGame::new(window, cx));
         cx.new(|cx| gpui_kit::component::Root::new(content, window, cx))
       },
     );
@@ -52,6 +55,23 @@ fn android_main(app: android_activity::AndroidApp) {
     }
     cx.activate(true);
   });
+}
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn guess_game_ios_register_app() {
+  gpui_mobile::ios::ffi::set_app_callback(Box::new(|cx: &mut App| {
+    gpui_kit::init(cx);
+    gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
+    if let Err(error) = cx.open_window(WindowOptions::default(), |window, cx| {
+      let content = cx.new(|cx| mobile_gui::MobileGuessGame::new(window, cx));
+      cx.new(|cx| gpui_kit::component::Root::new(content, window, cx))
+    }) {
+      eprintln!("failed to open iOS game window: {error:#}");
+      return;
+    }
+    cx.activate(true);
+  }));
 }
 
 #[cfg(target_os = "android")]

@@ -1,0 +1,90 @@
+name: GuessGame
+options:
+  bundleIdPrefix: com.nicomua
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  GuessGame:
+    type: application
+    platform: iOS
+    sources:
+      - path: App.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nicomua.guessgame
+        PRODUCT_NAME: GuessGame
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Guess the Number
+        SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/Embedding.h"
+        HEADER_SEARCH_PATHS:
+          - "$(PROJECT_DIR)"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        ENABLE_DEBUG_DYLIB: NO
+        DEAD_CODE_STRIPPING: NO
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: YES
+        OTHER_LDFLAGS:
+          - "-force_load"
+          - "$(GUESS_GAME_STATIC_LIB)"
+          - "-lc++"
+          - "-framework"
+          - "UIKit"
+          - "-framework"
+          - "Metal"
+          - "-framework"
+          - "MetalKit"
+          - "-framework"
+          - "QuartzCore"
+          - "-framework"
+          - "CoreGraphics"
+          - "-framework"
+          - "CoreText"
+          - "-framework"
+          - "CoreFoundation"
+          - "-framework"
+          - "Foundation"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+          - "-framework"
+          - "AudioToolbox"
+          - "-framework"
+          - "WebKit"
+          - "-framework"
+          - "CoreMedia"
+          - "-framework"
+          - "AVFoundation"
+          - "-framework"
+          - "LocalAuthentication"
+          - "-framework"
+          - "Contacts"
+          - "-framework"
+          - "EventKit"
+          - "-framework"
+          - "StoreKit"
+          - "-framework"
+          - "CoreMotion"
+          - "-ObjC"
+        "GUESS_GAME_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../android-rust/target/aarch64-apple-ios-sim/debug/libguess_game.a"
+      configs:
+        Release:
+          "GUESS_GAME_STATIC_LIB[sdk=iphonesimulator*]": "$(PROJECT_DIR)/../android-rust/target/aarch64-apple-ios-sim/release/libguess_game.a"
+    preBuildScripts:
+      - name: Build Rust static library
+        script: |
+          set -euo pipefail
+          RUST_TARGET=aarch64-apple-ios-sim
+          if [ "${CONFIGURATION}" = "Release" ]; then
+            CARGO_PROFILE=--release
+          else
+            CARGO_PROFILE=
+          fi
+          rustup target add "${RUST_TARGET}"
+          cargo build --manifest-path "${PROJECT_DIR}/../android-rust/Cargo.toml" \
+            --lib --target "${RUST_TARGET}" ${CARGO_PROFILE}
+        shell: /bin/bash
+        basedOnDependencyAnalysis: false

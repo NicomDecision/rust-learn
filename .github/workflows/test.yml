@@ -26,3 +26,36 @@ jobs:
       - name: Run Android tests
         working-directory: android-rust
         run: cargo test --verbose
+
+  check-ios-linux:
+    name: iOS Rust cross-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android-rust -> target
+      - name: Check iOS simulator target
+        run: cargo check --manifest-path android-rust/Cargo.toml --lib --target aarch64-apple-ios-sim
+
+  build-ios-simulator:
+    name: iOS Simulator app build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android-rust -> target
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+      - name: Build iOS Simulator app
+        run: xcodebuild -project ios/GuessGame.xcodeproj -scheme GuessGame -destination 'generic/platform=iOS Simulator' -configuration Debug CODE_SIGNING_ALLOWED=NO build
