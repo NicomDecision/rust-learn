@@ -1,11 +1,19 @@
 name: Setup Rust environment
 description: Install Rust and native build dependencies
 
+inputs:
+  workspaces:
+    description: Cargo workspaces to cache
+    required: false
+    default: . -> target
+
 runs:
   using: composite
   steps:
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.workspaces }}
     - name: Install system dependencies
       shell: bash
       run: sudo apt-get update && sudo apt-get install --yes libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
