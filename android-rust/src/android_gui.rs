@@ -11,6 +11,19 @@ const TITLE_ART: &str = include_str!("../../src/splash_title.txt");
 const SUN_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>"#;
 const MOON_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg>"#;
 const LIGHT_TITLE_COLORS: [u32; 4] = [0x6d28d9, 0x1d4ed8, 0x0f766e, 0xbe185d];
+const COIN_ROTATION_FRAMES: u16 = 120;
+const COIN_PIXELS: [&str; 7] = [
+  "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
+];
+
+struct CoinCelebration {
+  frame: u16,
+}
+
+fn coin_width_scale(frame: u16) -> f32 {
+  let angle = f32::from(frame) / f32::from(COIN_ROTATION_FRAMES) * std::f32::consts::TAU;
+  0.16 + 0.84 * angle.cos().abs()
+}
 
 enum Screen {
   Difficulty,
@@ -22,6 +35,7 @@ pub struct AndroidGuessGame {
   screen: Screen,
   title_art: String,
   tick: u64,
+  celebration: Option<CoinCelebration>,
   theme_override: bool,
 }
 
@@ -43,6 +57,7 @@ impl AndroidGuessGame {
       screen: Screen::Difficulty,
       title_art: TITLE_ART.replace('█', "#"),
       tick: 0,
+      celebration: None,
       theme_override: false,
     };
     cx.observe_window_appearance(window, |this, window, cx| {
@@ -60,40 +75,165 @@ impl AndroidGuessGame {
       state: GameState::new(limit),
       message: "Tap a number to guess".into(),
     };
+    self.celebration = None;
     cx.notify();
   }
 
   fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
     let mut won = None;
+    let mut celebrate = false;
+    self.celebration = None;
     if let Screen::Playing { state, message } = &mut self.screen {
       match state.guess(number) {
         GuessResult::OutOfRange => *message = "Choose a number from 0 to 10".into(),
         GuessResult::AlreadyGuessed => *message = format!("You already guessed {number}"),
-        GuessResult::Correct { left } => *message = format!("Nice! {left} left."),
+        GuessResult::Correct { left } => {
+          *message = format!("Nice! {left} left.");
+          celebrate = left > 0;
+        }
         GuessResult::Wrong => *message = "Not this time. Try again!".into(),
         GuessResult::Won { attempts } => won = Some(attempts),
       }
     }
     if let Some(attempts) = won {
       self.screen = Screen::Won { attempts };
+    } else if celebrate && !cx.reduce_motion() {
+      self.celebration = Some(CoinCelebration { frame: 0 });
     }
     cx.notify();
   }
 
-  fn number_button(&self, number: u8, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+  fn coin_overlay(frame: u16, dark: bool) -> impl IntoElement {
+    let angle = f32::from(frame) / f32::from(COIN_ROTATION_FRAMES) * std::f32::consts::TAU;
+    let progress = f32::from(frame) / f32::from(COIN_ROTATION_FRAMES);
+    let fade = (progress / 0.12)
+      .clamp(0.0, 1.0)
+      .min(((1.0 - progress) / 0.12).clamp(0.0, 1.0));
+    let entrance = (progress / 0.22).clamp(0.0, 1.0);
+    let eased_entrance = 1.0 - (1.0 - entrance).powi(3);
+    let pop_scale = 0.7
+      + 0.3 * eased_entrance
+      + 0.14 * (1.0 - entrance) * (entrance * std::f32::consts::PI).sin().max(0.0);
+    let width_scale = coin_width_scale(frame);
+    let mut coin = div().flex().flex_col().items_center();
+    for row in COIN_PIXELS {
+      let mut pixels = div().flex();
+      for pixel in row.chars() {
+        let cell = div()
+          .w(px(14.0 * pop_scale * width_scale))
+          .h(px(14.0 * pop_scale));
+        pixels = pixels.child(match pixel {
+          'D' => cell.bg(rgb(0xb45309)),
+          'G' => cell.bg(rgb(0xf59e0b)),
+          'L' => cell.bg(rgb(0xfef3c7)),
+          _ => cell,
+        });
+      }
+
+      coin = coin.child(pixels);
+    }
+
+    let mut effect = div()
+      .relative()
+      .w(px(260.0))
+      .h(px(260.0))
+      .flex()
+      .items_center()
+      .justify_center();
+    for (index, (top, left, width, height)) in [
+      (14.0, 125.0, 10.0, 24.0),
+      (46.0, 50.0, 10.0, 26.0),
+      (125.0, 14.0, 24.0, 10.0),
+      (188.0, 50.0, 10.0, 26.0),
+      (222.0, 125.0, 24.0, 10.0),
+      (188.0, 200.0, 10.0, 26.0),
+      (125.0, 222.0, 24.0, 10.0),
+      (46.0, 200.0, 10.0, 26.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+      let pulse = 0.5 + 0.5 * (angle * 2.0 + index as f32 * 0.75).sin();
+      effect = effect.child(
+        div()
+          .absolute()
+          .top(px(top))
+          .left(px(left))
+          .w(px(width * (0.8 + pulse * 0.4)))
+          .h(px(height * (0.8 + pulse * 0.4)))
+          .bg(rgb(if dark { 0xfbbf24 } else { 0xd97706 }))
+          .opacity(0.15 + pulse * 0.85),
+      );
+    }
+    div()
+      .absolute()
+      .top(px(0.0))
+      .left(px(0.0))
+      .w_full()
+      .h_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(
+        div()
+          .absolute()
+          .top(px(0.0))
+          .left(px(0.0))
+          .w_full()
+          .h_full()
+          .bg(rgb(if dark { 0x090a10 } else { 0x252044 }))
+          .opacity(0.78 * fade),
+      )
+      .child(effect.child(coin))
+  }
+
+  fn number_button(
+    &self,
+    number: u8,
+    guessed: bool,
+    dark: bool,
+    cx: &mut Context<Self>,
+  ) -> impl IntoElement {
+    let color = if guessed {
+      if dark { 0x30313e } else { 0xe2e8f0 }
+    } else {
+      if dark { 0x292b38 } else { 0xffffff }
+    };
     div()
       .id(("guess", usize::from(number)))
-      .w(px(48.0))
-      .h(px(48.0))
+      .w(px(62.0))
+      .h(px(52.0))
       .flex()
       .items_center()
       .justify_center()
       .rounded_md()
-      .bg(rgb(if dark { 0x30343b } else { 0xe2e8f0 }))
-      .text_color(rgb(if dark { 0xffffff } else { 0x1e293b }))
-      .cursor_pointer()
+      .border_1()
+      .border_color(rgb(if guessed {
+        color
+      } else if dark {
+        0x6d5bd0
+      } else {
+        0x8b78df
+      }))
+      .bg(rgb(color))
+      .text_color(rgb(if guessed && !dark {
+        0x64748b
+      } else if dark {
+        0xffffff
+      } else {
+        0x30245b
+      }))
+      .text_size(px(26.0))
+      .font_weight(FontWeight::BLACK)
+      .when(!guessed, |button| {
+        button
+          .cursor_pointer()
+          .active(|style| style.bg(rgb(if dark { 0x4c3e8a } else { 0xe9e3ff })))
+      })
       .child(number.to_string())
-      .on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
+      .when(!guessed, |button| {
+        button.on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
+      })
   }
 }
 
@@ -102,6 +242,20 @@ impl Render for AndroidGuessGame {
     if matches!(self.screen, Screen::Difficulty) && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {
         this.tick = this.tick.wrapping_add(1);
+        cx.notify();
+      });
+    }
+    if self.celebration.is_some() && !cx.reduce_motion() {
+      cx.on_next_frame(window, |this, _, cx| {
+        let finished = if let Some(celebration) = &mut this.celebration {
+          celebration.frame = celebration.frame.saturating_add(1);
+          celebration.frame >= COIN_ROTATION_FRAMES
+        } else {
+          false
+        };
+        if finished {
+          this.celebration = None;
+        }
         cx.notify();
       });
     }
@@ -193,33 +347,116 @@ impl Render for AndroidGuessGame {
           .child(modes)
       }
       Screen::Playing { state, message } => {
-        let mut number_grid = div().flex().flex_col().gap_2();
+        let accent = if dark { 0xa78bfa } else { 0x6d5bd0 };
+        let panel = if dark { 0x222431 } else { 0xffffff };
+        let muted = if dark { 0xb8c0cc } else { 0x596579 };
+        let mut guessed_numbers = div().flex().flex_wrap().gap_2();
+        for number in &state.guessed {
+          guessed_numbers = guessed_numbers.child(
+            div()
+              .w(px(40.0))
+              .h(px(36.0))
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded_md()
+              .border_1()
+              .border_color(rgb(if dark { 0x514575 } else { 0xd8d2ed }))
+              .bg(rgb(if dark { 0x303142 } else { 0xf3f1fa }))
+              .text_color(rgb(if dark { 0xe4ddff } else { 0x45377b }))
+              .font_weight(FontWeight::BOLD)
+              .child(number.to_string()),
+          );
+        }
+        if state.guessed.is_empty() {
+          guessed_numbers = guessed_numbers.child(
+            div()
+              .text_sm()
+              .text_color(rgb(muted))
+              .child("Your picks land here"),
+          );
+        }
+
+        let remaining = div()
+          .flex()
+          .items_center()
+          .justify_between()
+          .px(px(8.0))
+          .py(px(4.0))
+          .child(
+            div()
+              .flex()
+              .flex_col()
+              .gap_1()
+              .child(
+                div()
+                  .text_sm()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(accent))
+                  .child("TARGETS LEFT"),
+              )
+              .child(
+                div()
+                  .text_size(px(48.0))
+                  .font_weight(FontWeight::BLACK)
+                  .text_color(rgb(if dark { 0xffffff } else { 0x24134f }))
+                  .child(state.remaining.len().to_string()),
+              ),
+          );
+        let game_panel = div()
+          .w_full()
+          .flex()
+          .flex_col()
+          .gap_2()
+          .p(px(12.0))
+          .rounded_md()
+          .border_1()
+          .border_color(rgb(if dark { 0x454052 } else { 0xd8d2ed }))
+          .bg(rgb(panel))
+          .child(remaining)
+          .child(
+            div()
+              .text_sm()
+              .font_weight(FontWeight::MEDIUM)
+              .text_color(rgb(if message.starts_with("Nice!") {
+                if dark { 0x6ee7b7 } else { 0x047857 }
+              } else if message.starts_with("Not") {
+                if dark { 0xfca5a5 } else { 0xb91c1c }
+              } else {
+                muted
+              }))
+              .child(message.clone()),
+          )
+          .child(
+            div()
+              .text_sm()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(muted))
+              .child("GUESSED NUMBERS"),
+          )
+          .child(guessed_numbers);
+
+        let mut number_pad = div().flex().flex_col().items_center().gap_2();
         for start in [0_u8, 4, 8] {
           let mut row = div().flex().gap_2();
           for number in start..=(start + 3).min(10) {
-            row = row.child(self.number_button(number, dark, cx));
+            row = row.child(self.number_button(number, state.guessed.contains(&number), dark, cx));
           }
-          number_grid = number_grid.child(row);
+          number_pad = number_pad.child(row);
         }
+
         div()
+          .w_full()
+          .h_full()
           .flex()
           .flex_col()
           .items_center()
-          .gap_4()
-          .child(div().text_xl().child(message.clone()))
-          .child(
-            div()
-              .text_sm()
-              .text_color(rgb(if dark { 0xb8c0cc } else { 0x596579 }))
-              .child(format!("Left to guess: {}", state.remaining.len())),
-          )
-          .child(
-            div()
-              .text_sm()
-              .text_color(rgb(if dark { 0xb8c0cc } else { 0x596579 }))
-              .child(format!("Guessed: {:?}", state.guessed)),
-          )
-          .child(number_grid)
+          .justify_center()
+          .gap_6()
+          .px(px(12.0))
+          .py(px(8.0))
+          .child(game_panel)
+          .child(number_pad)
       }
       Screen::Won { attempts } => {
         let replay = div()
@@ -288,7 +525,8 @@ impl Render for AndroidGuessGame {
       .gap_6()
       .child(content);
 
-    div()
+    let mut app = div()
+      .relative()
       .size_full()
       .flex()
       .flex_col()
@@ -304,6 +542,29 @@ impl Render for AndroidGuessGame {
           .p(px(8.0))
           .child(theme_button),
       )
-      .child(content_area)
+      .child(content_area);
+    if let Some(celebration) = &self.celebration {
+      app = app.child(Self::coin_overlay(celebration.frame, dark));
+    }
+    app
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{COIN_PIXELS, coin_width_scale};
+
+  #[test]
+  fn coin_sprite_is_seven_by_seven() {
+    assert_eq!(COIN_PIXELS.len(), 7);
+    assert!(COIN_PIXELS.iter().all(|row| row.chars().count() == 7));
+  }
+
+  #[test]
+  fn coin_width_compresses_and_expands_during_rotation() {
+    assert!((coin_width_scale(0) - 1.0).abs() < 0.001);
+    assert!(coin_width_scale(30) < 0.17);
+    assert!((coin_width_scale(60) - 1.0).abs() < 0.001);
+    assert!((coin_width_scale(120) - 1.0).abs() < 0.001);
   }
 }
