@@ -75,7 +75,7 @@ jobs:
         run: cargo build --release --verbose
       - name: Prepare Linux release asset
         run: cp target/release/guess-game guess-game-linux
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-binary
           path: guess-game-linux
@@ -93,7 +93,7 @@ jobs:
         run: cargo build --release --verbose
       - name: Prepare macOS release asset
         run: cp target/release/guess-game guess-game-macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-binary
           path: guess-game-macos
@@ -111,11 +111,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: android-rust -> target
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
       - name: Install Android SDK and NDK
@@ -134,7 +134,7 @@ jobs:
         run: gradle --no-daemon --build-cache -p android :app:assembleRelease
       - name: Prepare Android release asset
         run: cp android/app/build/outputs/apk/release/app-release.apk guess-game-android-arm64.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-apk
           path: guess-game-android-arm64.apk
@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: v${{ needs.prepare-release.outputs.version }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
       - name: Create GitHub Release
