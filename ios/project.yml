@@ -102,5 +102,7 @@ targets:
             echo "Rust build did not produce expected static library: ${STATIC_LIB}" >&2
             exit 1
           fi
+        outputFiles:
+          - "$(GUESS_GAME_STATIC_LIB)"
         shell: /bin/bash
         basedOnDependencyAnalysis: false
