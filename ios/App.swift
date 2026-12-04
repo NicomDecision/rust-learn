@@ -1,4 +1,7 @@
 import UIKit
+import os
+
+private let startupLogger = Logger(subsystem: "com.nicomua.guessgame", category: "startup")
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -28,15 +31,42 @@ private final class GPUIEmbeddedView: UIView {
     private let gpuiWindow: UnsafeMutableRawPointer
     private let contentController: UIViewController
 
-    override init(frame: CGRect) {
+    /// Starts GPUI and builds the embedded view.
+    ///
+    /// The Rust side catches launch failures and exposes them via
+    /// `guess_game_ios_startup_error` instead of aborting, so we can log the
+    /// message and show an error screen instead of crashing.
+    static func start(frame: CGRect) -> Result<GPUIEmbeddedView, String> {
         gpui_ios_set_embedded()
         guess_game_ios_register_app()
         gpui_ios_run_demo()
 
+        if let ptr = guess_game_ios_startup_error() {
+            let message = String(cString: ptr)
+            guess_game_ios_free_string(ptr)
+            startupLogger.error("\(message, privacy: .public)")
+            return .failure(message)
+        }
+
         guard let window = gpui_ios_get_window(),
               let controllerPointer = gpui_ios_view_controller(window) else {
-            fatalError("Could not create the GPUI game view")
+            let message = "Could not create the GPUI game view"
+            startupLogger.error("\(message, privacy: .public)")
+            return .failure(message)
         }
+
+        return .success(GPUIEmbeddedView(
+            frame: frame,
+            window: window,
+            controllerPointer: controllerPointer
+        ))
+    }
+
+    private init(
+        frame: CGRect,
+        window: UnsafeMutableRawPointer,
+        controllerPointer: UnsafeMutableRawPointer
+    ) {
         gpuiWindow = window
         contentController = Unmanaged<UIViewController>
             .fromOpaque(controllerPointer)
@@ -75,26 +105,84 @@ private final class GPUIEmbeddedView: UIView {
 }
 
 private final class GameViewController: UIViewController {
-    private var gameView: GPUIEmbeddedView!
+    private var gameView: GPUIEmbeddedView?
     private var displayLink: CADisplayLink?
+    private var errorLabel: UILabel?
+    private var retryButton: UIButton?
+    private var hasRetried = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        gameView = GPUIEmbeddedView(frame: .zero)
-        gameView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(gameView)
-        gameView.attach(to: self)
+        startGame()
+    }
+
+    private func startGame() {
+        switch GPUIEmbeddedView.start(frame: .zero) {
+        case .success(let gameView):
+            self.gameView = gameView
+            gameView.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(gameView)
+            gameView.attach(to: self)
+            NSLayoutConstraint.activate([
+                gameView.topAnchor.constraint(equalTo: view.topAnchor),
+                gameView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                gameView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                gameView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        case .failure(let message):
+            showError(message: message)
+        }
+    }
+
+    private func showError(message: String) {
+        gameView?.removeFromSuperview()
+        gameView = nil
+
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.textColor = .label
+        label.font = .systemFont(ofSize: 15)
+        label.text = "Failed to start the game\n\n\(message)"
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        errorLabel = label
+
+        let button = UIButton(type: .system)
+        button.setTitle("Retry", for: .normal)
+        button.addTarget(self, action: #selector(retryStartup), for: .touchUpInside)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(button)
+        retryButton = button
+
         NSLayoutConstraint.activate([
-            gameView.topAnchor.constraint(equalTo: view.topAnchor),
-            gameView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            gameView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            gameView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -20),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+            button.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 16),
+            button.centerXAnchor.constraint(equalTo: view.centerXAnchor),
         ])
+    }
+
+    @objc private func retryStartup() {
+        // GPUI's platform state is single-shot, so we only retry once.
+        guard !hasRetried else {
+            retryButton?.isEnabled = false
+            return
+        }
+        hasRetried = true
+        errorLabel?.removeFromSuperview()
+        errorLabel = nil
+        retryButton?.removeFromSuperview()
+        retryButton = nil
+        startGame()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard gameView != nil else { return }
         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
         displayLink?.add(to: .main, forMode: .common)
     }
@@ -106,6 +194,6 @@ private final class GameViewController: UIViewController {
     }
 
     @objc private func renderFrame() {
-        gameView.drawFrame()
+        gameView?.drawFrame()
     }
 }

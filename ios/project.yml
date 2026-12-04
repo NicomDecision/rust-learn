@@ -96,7 +96,10 @@ targets:
             PROFILE_DIR=debug
           fi
           rustup target add "${RUST_TARGET}"
-          cargo build --lib --target "${RUST_TARGET}" ${CARGO_PROFILE}
+          # os-logging turns on a Rust logger that writes to os_log, so the
+          # wgpu errors gpui-mobile prints actually land somewhere. Real Apple
+          # build only — its C shim needs <os/log.h>.
+          cargo build --lib --target "${RUST_TARGET}" ${CARGO_PROFILE} --features os-logging
           STATIC_LIB="${CARGO_TARGET_DIR}/${RUST_TARGET}/${PROFILE_DIR}/libguess_game.a"
           if [ ! -f "${STATIC_LIB}" ]; then
             echo "Rust build did not produce expected static library: ${STATIC_LIB}" >&2
