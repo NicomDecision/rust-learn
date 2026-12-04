@@ -3,6 +3,11 @@ import os
 
 private let startupLogger = Logger(subsystem: "com.nicomua.guessgame", category: "startup")
 
+/// Launch failure whose message is shown on the error screen.
+private struct StartupFailure: Error {
+    let message: String
+}
+
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
@@ -36,7 +41,7 @@ private final class GPUIEmbeddedView: UIView {
     /// The Rust side catches launch failures and exposes them via
     /// `guess_game_ios_startup_error` instead of aborting, so we can log the
     /// message and show an error screen instead of crashing.
-    static func start(frame: CGRect) -> Result<GPUIEmbeddedView, String> {
+    static func start(frame: CGRect) -> Result<GPUIEmbeddedView, StartupFailure> {
         gpui_ios_set_embedded()
         guess_game_ios_register_app()
         gpui_ios_run_demo()
@@ -45,14 +50,14 @@ private final class GPUIEmbeddedView: UIView {
             let message = String(cString: ptr)
             guess_game_ios_free_string(ptr)
             startupLogger.error("\(message, privacy: .public)")
-            return .failure(message)
+            return .failure(StartupFailure(message: message))
         }
 
         guard let window = gpui_ios_get_window(),
               let controllerPointer = gpui_ios_view_controller(window) else {
             let message = "Could not create the GPUI game view"
             startupLogger.error("\(message, privacy: .public)")
-            return .failure(message)
+            return .failure(StartupFailure(message: message))
         }
 
         return .success(GPUIEmbeddedView(
@@ -130,8 +135,8 @@ private final class GameViewController: UIViewController {
                 gameView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 gameView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             ])
-        case .failure(let message):
-            showError(message: message)
+        case .failure(let failure):
+            showError(message: failure.message)
         }
     }
 

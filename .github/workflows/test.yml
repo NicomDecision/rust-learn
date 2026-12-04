@@ -57,6 +57,9 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate --spec project.yml
+      - name: Build Rust static library
+        working-directory: mobile-rust
+        run: cargo build --lib --target aarch64-apple-ios --release --features os-logging
       - name: Build unsigned iOS app
         run: |
           xcodebuild -project ios/GuessGame.xcodeproj \
