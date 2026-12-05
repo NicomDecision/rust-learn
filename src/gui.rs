@@ -3,7 +3,7 @@ use crate::game::{GameState, GuessResult, Level, MODES};
 mod gui_theme;
 use gpui_kit::{
   component::{
-    Sizable, TitleBar,
+    Sizable, TitleBar, WindowExt as _,
     button::Button,
     theme::{Theme, ThemeMode},
   },
@@ -98,7 +98,20 @@ impl GuessGameApp {
     let mut next_screen: Option<Screen> = None;
 
     if key == "escape" {
-      cx.quit();
+      if !window.has_active_dialog(cx) {
+        window.open_alert_dialog(cx, |alert, _, _| {
+          alert
+            .title("Quit game?")
+            .description("Are you sure you want to quit?")
+            .confirm()
+            .ok_text("Quit")
+            .cancel_text("Cancel")
+            .on_ok(|_, _, cx| {
+              cx.quit();
+              true
+            })
+        });
+      }
       return;
     }
 

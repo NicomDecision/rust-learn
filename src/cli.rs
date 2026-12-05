@@ -2,10 +2,10 @@ use crate::game::{GameState, GuessResult, Level, MODES};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
   Frame,
-  layout::{Alignment, Constraint, Layout},
+  layout::{Alignment, Constraint, Layout, Rect},
   style::{Color, Modifier, Style},
   text::{Line, Span},
-  widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+  widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
 };
 use std::time::Duration;
 
@@ -36,15 +36,24 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
     None => Screen::Splash { selected: 0 },
   };
   let mut tick = 0u64;
+  let mut confirm_quit = false;
 
   loop {
-    terminal.draw(|frame| draw(frame, &screen, tick))?;
+    terminal.draw(|frame| draw(frame, &screen, tick, confirm_quit))?;
     if event::poll(Duration::from_millis(80))?
       && let Event::Key(key) = event::read()?
       && key.kind == KeyEventKind::Press
-      && handle_key(&mut screen, key.code)
     {
-      break;
+      if confirm_quit {
+        match key.code {
+          KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => break,
+          _ => confirm_quit = false,
+        }
+      } else if key.code == KeyCode::Esc {
+        confirm_quit = true;
+      } else if handle_key(&mut screen, key.code) {
+        break;
+      }
     }
     tick = tick.wrapping_add(1);
   }
@@ -53,7 +62,7 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
   Ok(())
 }
 
-fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
+fn draw(frame: &mut Frame, screen: &Screen, tick: u64, confirm_quit: bool) {
   let area = frame.area();
   match screen {
     Screen::Splash { selected } => {
@@ -155,13 +164,30 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
       );
     }
   }
+  if confirm_quit {
+    draw_confirm(frame, area);
+  }
+}
+
+fn draw_confirm(frame: &mut Frame, area: Rect) {
+  let width = 34.min(area.width);
+  let height = 5.min(area.height);
+  let popup = Rect {
+    x: area.x + (area.width - width) / 2,
+    y: area.y + (area.height - height) / 2,
+    width,
+    height,
+  };
+  frame.render_widget(Clear, popup);
+  frame.render_widget(
+    Paragraph::new("Quit the game?\n\n   Y = quit    N = cancel")
+      .alignment(Alignment::Center)
+      .block(Block::default().title("Confirm").borders(Borders::ALL)),
+    popup,
+  );
 }
 
 fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
-  if code == KeyCode::Esc {
-    return true;
-  }
-
   let mut next_screen = None;
   match screen {
     Screen::Splash { selected } => match code {
