@@ -2,6 +2,8 @@
 /android/**/build/
 /android/**/release/
 /android/app/src/main/jniLibs
-android-rust/target/
+mobile-rust/target/
 android/.idea/
 android/.gradle/
+/ios/GuessGame.xcodeproj/
+/ios/build/

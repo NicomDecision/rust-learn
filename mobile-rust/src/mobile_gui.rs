@@ -1,5 +1,5 @@
-use crate::gui_theme;
 use crate::game::{GameState, GuessResult, MODES};
+use crate::gui_theme;
 use gpui::{
   Context, FontWeight, HighlightStyle, Render, StyledText, Window, div, prelude::*, px, rgb,
 };
@@ -31,7 +31,7 @@ enum Screen {
   Won { attempts: usize },
 }
 
-pub struct AndroidGuessGame {
+pub struct MobileGuessGame {
   screen: Screen,
   title_art: String,
   tick: u64,
@@ -39,7 +39,7 @@ pub struct AndroidGuessGame {
   theme_override: bool,
 }
 
-impl AndroidGuessGame {
+impl MobileGuessGame {
   pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
     #[cfg(target_os = "android")]
     {
@@ -62,6 +62,14 @@ impl AndroidGuessGame {
       celebration: None,
       theme_override: false,
     };
+    #[cfg(target_os = "ios")]
+    log::info!(
+      target: "startup",
+      "bounds={:?} viewport={:?} scale={}",
+      window.bounds(),
+      window.viewport_size(),
+      window.scale_factor()
+    );
     cx.observe_window_appearance(window, |this, window, cx| {
       if !this.theme_override {
         Theme::sync_system_appearance(Some(window), cx);
@@ -231,7 +239,7 @@ impl AndroidGuessGame {
   }
 }
 
-impl Render for AndroidGuessGame {
+impl Render for MobileGuessGame {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     if matches!(self.screen, Screen::Difficulty) && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {
@@ -318,7 +326,7 @@ impl Render for AndroidGuessGame {
           .child(
             div()
               .text_size(px(7.0))
-              .font_family("Droid Sans Mono")
+              .font_family("DejaVu Sans Mono")
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(if dark { 0xff4d4d } else { 0x124bb5 }))
               .child(StyledText::new(&self.title_art).with_highlights(title_highlights)),
@@ -503,8 +511,11 @@ impl Render for AndroidGuessGame {
       }));
 
     let content_area = div()
-      .w_full()
-      .flex_1()
+      .absolute()
+      .top(px(80.0))
+      .right(px(0.0))
+      .bottom(px(0.0))
+      .left(px(0.0))
       .flex()
       .flex_col()
       .items_center()
@@ -512,23 +523,24 @@ impl Render for AndroidGuessGame {
       .gap_6()
       .child(content);
 
+    let header = div()
+      .absolute()
+      .top(px(0.0))
+      .right(px(0.0))
+      .left(px(0.0))
+      .h(px(80.0))
+      .flex()
+      .items_end()
+      .justify_end()
+      .p(px(8.0))
+      .child(theme_button);
+
     let mut app = div()
       .relative()
       .size_full()
-      .flex()
-      .flex_col()
       .bg(rgb(palette.background))
       .text_color(rgb(palette.foreground))
-      .child(
-        div()
-          .w_full()
-          .h(px(80.0))
-          .flex()
-          .items_end()
-          .justify_end()
-          .p(px(8.0))
-          .child(theme_button),
-      )
+      .child(header)
       .child(content_area);
     if let Some(celebration) = &self.celebration {
       app = app.child(Self::coin_overlay(celebration.frame, dark));
@@ -540,6 +552,47 @@ impl Render for AndroidGuessGame {
 #[cfg(test)]
 mod tests {
   use super::{COIN_PIXELS, coin_width_scale};
+
+  #[cfg(feature = "test-support")]
+  #[gpui::test]
+  fn difficulty_screen_lays_out_its_controls(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    cx.update(|cx| {
+      gpui_kit::init(cx);
+      gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
+    });
+
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+      let content = cx.new(|cx| super::MobileGuessGame::new(window, cx));
+      gpui_kit::component::Root::new(content, window, cx)
+    });
+
+    cx.update(|window, cx| {
+      let _ = window.draw(cx);
+      let quads = window.painted_quads();
+      let mode_button_color: gpui::Hsla = gpui::rgb(crate::gui_theme::PRIMARY).into();
+      let mode_quads: Vec<_> = quads
+        .iter()
+        .filter(|quad| quad.background.as_solid() == Some(mode_button_color))
+        .collect();
+      eprintln!(
+        "viewport={:?} quads={} mode_quads={}",
+        window.viewport_size(),
+        quads.len(),
+        mode_quads.len()
+      );
+      for quad in &mode_quads {
+        eprintln!("  mode quad {:?}", quad.bounds);
+      }
+      assert!(
+        mode_quads
+          .iter()
+          .any(|quad| quad.bounds.size.width.0 > 0.0 && quad.bounds.size.height.0 > 0.0),
+        "difficulty mode buttons were not laid out: {mode_quads:?}"
+      );
+    });
+  }
 
   #[test]
   fn coin_sprite_is_seven_by_seven() {

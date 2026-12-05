@@ -1,0 +1,43 @@
+name: Build unsigned iOS IPA
+description: Generate the Xcode project, build the Rust static library, and package an unsigned iOS IPA
+
+outputs:
+  ipa-path:
+    description: Path to the built IPA
+    value: ${{ steps.package.outputs.ipa-path }}
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-apple-ios
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: mobile-rust -> target
+    - name: Install XcodeGen
+      shell: bash
+      run: brew install xcodegen
+    - name: Generate Xcode project
+      shell: bash
+      working-directory: ios
+      run: xcodegen generate --spec project.yml
+    - name: Build Rust static library
+      shell: bash
+      working-directory: mobile-rust
+      run: cargo build --lib --target aarch64-apple-ios --release --features os-logging
+    - name: Build unsigned iOS app
+      id: package
+      shell: bash
+      run: |
+        xcodebuild -project ios/GuessGame.xcodeproj \
+          -scheme GuessGame \
+          -destination 'generic/platform=iOS' \
+          -configuration Release \
+          -derivedDataPath ios/build \
+          CODE_SIGNING_ALLOWED=NO build
+        test -d ios/build/Build/Products/Release-iphoneos/GuessGame.app
+        mkdir Payload
+        cp -R ios/build/Build/Products/Release-iphoneos/GuessGame.app Payload/
+        ditto -c -k --sequesterRsrc --keepParent Payload guess-game-ios-unsigned.ipa
+        echo "ipa-path=guess-game-ios-unsigned.ipa" >> "$GITHUB_OUTPUT"

@@ -2,7 +2,7 @@
   "lsp": {
     "rust-analyzer": {
       "initialization_options": {
-        "linkedProjects": ["./Cargo.toml", "./android-rust/Cargo.toml"],
+        "linkedProjects": ["./Cargo.toml", "./mobile-rust/Cargo.toml"],
       },
     },
   },
