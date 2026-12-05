@@ -318,7 +318,7 @@ impl Render for MobileGuessGame {
           .child(
             div()
               .text_size(px(7.0))
-              .font_family("Droid Sans Mono")
+              .font_family("DejaVu Sans Mono")
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(if dark { 0xff4d4d } else { 0x124bb5 }))
               .child(StyledText::new(&self.title_art).with_highlights(title_highlights)),
