@@ -1,4 +1,5 @@
 use rand::RngExt;
+use rand::seq::SliceRandom;
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -55,6 +56,7 @@ pub struct GameState {
   pub max: u8,
   pub attempts: usize,
   pub guesses: Vec<u8>,
+  buttons: Vec<u8>,
 }
 
 impl GameState {
@@ -62,18 +64,54 @@ impl GameState {
     let min = level.min();
     let max = level.max();
     let secret = rand::rng().random_range(min..=max);
-    Self {
+    let mut state = Self {
       secret,
       min,
       max,
       attempts: 0,
       guesses: Vec::new(),
+      buttons: Vec::new(),
+    };
+    state.buttons = state.build_buttons();
+    state
+  }
+
+  // Buttons the player may pick this turn. Easy shows a fixed 1-10 grid;
+  // wider levels show 10 numbers with the secret always included. Stored and
+  // only rebuilt on a wrong guess so the set never changes between renders.
+  fn build_buttons(&self) -> Vec<u8> {
+    if self.max <= 10 {
+      return (self.min..=self.max).collect();
     }
+    let mut candidates: Vec<u8> = (self.min..=self.max)
+      .filter(|n| *n != self.secret && !self.guesses.contains(n))
+      .collect();
+    candidates.shuffle(&mut rand::rng());
+    let mut buttons = Vec::with_capacity(10);
+    buttons.push(self.secret);
+    buttons.extend(candidates.into_iter().take(9));
+    buttons.sort_unstable();
+    buttons
+  }
+
+  pub fn current_buttons(&self) -> Vec<u8> {
+    self.buttons.clone()
   }
 
   pub fn guess(&mut self, n: u8) -> GuessResult {
     if n < self.min || n > self.max {
       return GuessResult::OutOfRange;
+    }
+    if self.guesses.contains(&n) {
+      return if n == self.secret {
+        GuessResult::Won {
+          attempts: self.attempts,
+        }
+      } else if n > self.secret {
+        GuessResult::TooHigh
+      } else {
+        GuessResult::TooLow
+      };
     }
     self.attempts += 1;
     self.guesses.push(n);
@@ -81,10 +119,13 @@ impl GameState {
       GuessResult::Won {
         attempts: self.attempts,
       }
-    } else if n > self.secret {
-      GuessResult::TooHigh
     } else {
-      GuessResult::TooLow
+      self.buttons = self.build_buttons();
+      if n > self.secret {
+        GuessResult::TooHigh
+      } else {
+        GuessResult::TooLow
+      }
     }
   }
 }
@@ -94,13 +135,16 @@ mod tests {
   use super::*;
 
   fn state_with(secret: u8, min: u8, max: u8) -> GameState {
-    GameState {
+    let mut state = GameState {
       secret,
       min,
       max,
       attempts: 0,
       guesses: Vec::new(),
-    }
+      buttons: Vec::new(),
+    };
+    state.buttons = state.build_buttons();
+    state
   }
 
   #[test]
@@ -136,6 +180,15 @@ mod tests {
   }
 
   #[test]
+  fn duplicate_guess_does_not_count_twice() {
+    let mut state = state_with(5, 1, 10);
+    assert_eq!(state.guess(8), GuessResult::TooHigh);
+    assert_eq!(state.guess(8), GuessResult::TooHigh);
+    assert_eq!(state.attempts, 1);
+    assert_eq!(state.guesses, vec![8]);
+  }
+
+  #[test]
   fn secret_is_always_in_range() {
     for _ in 0..100 {
       let state = GameState::new(Level::Easy);
@@ -153,5 +206,41 @@ mod tests {
     assert_eq!(Level::Easy.max(), 10);
     assert_eq!(Level::Medium.max(), 50);
     assert_eq!(Level::Hard.max(), 100);
+  }
+
+  #[test]
+  fn easy_buttons_are_fixed_one_to_ten() {
+    let state = state_with(5, 1, 10);
+    assert_eq!(state.current_buttons(), (1..=10).collect::<Vec<_>>());
+  }
+
+  #[test]
+  fn wide_buttons_are_ten_unique_in_range_with_secret() {
+    for hit in [Level::Medium, Level::Hard] {
+      let mut state = GameState::new(hit);
+      for _ in 0..50 {
+        let buttons = state.current_buttons();
+        assert_eq!(buttons.len(), 10);
+        let mut sorted = buttons.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 10);
+        assert!(buttons.contains(&state.secret));
+        assert!(buttons.iter().all(|n| *n >= state.min && *n <= state.max));
+        let _ = state.guess(state.secret);
+      }
+    }
+  }
+
+  #[test]
+  fn wide_buttons_exclude_guessed_numbers() {
+    let mut state = state_with(25, 1, 50);
+    let victim = *state
+      .current_buttons()
+      .iter()
+      .find(|n| **n != state.secret)
+      .unwrap();
+    state.guess(victim);
+    assert!(!state.current_buttons().contains(&victim));
   }
 }

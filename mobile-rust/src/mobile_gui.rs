@@ -27,14 +27,8 @@ fn coin_width_scale(frame: u16) -> f32 {
 
 enum Screen {
   Difficulty,
-  Playing {
-    state: GameState,
-    current: u8,
-    message: String,
-  },
-  Won {
-    attempts: usize,
-  },
+  Playing { state: GameState, message: String },
+  Won { attempts: usize },
 }
 
 pub struct MobileGuessGame {
@@ -89,32 +83,16 @@ impl MobileGuessGame {
   fn start_game(&mut self, level: Level, cx: &mut Context<Self>) {
     self.screen = Screen::Playing {
       state: GameState::new(level),
-      current: level.min(),
       message: "Guess a number!".into(),
     };
     self.celebration = None;
     cx.notify();
   }
 
-  fn adjust_current(&mut self, delta: i32, cx: &mut Context<Self>) {
-    if let Screen::Playing { state, current, .. } = &mut self.screen {
-      let value = (*current as i32 + delta).clamp(state.min as i32, state.max as i32) as u8;
-      *current = value;
-    }
-    cx.notify();
-  }
-
-  fn submit_guess(&mut self, cx: &mut Context<Self>) {
-    if let Screen::Playing { current, .. } = &self.screen {
-      let number = *current;
-      self.guess(number, cx);
-    }
-  }
-
   fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
     let mut won = None;
     self.celebration = None;
-    if let Screen::Playing { state, message, .. } = &mut self.screen {
+    if let Screen::Playing { state, message } = &mut self.screen {
       match state.guess(number) {
         GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
         GuessResult::TooHigh => *message = "Too high!".into(),
@@ -317,11 +295,7 @@ impl Render for MobileGuessGame {
           )
           .child(modes)
       }
-      Screen::Playing {
-        state,
-        current,
-        message,
-      } => {
+      Screen::Playing { state, message } => {
         let accent = palette.accent;
         let panel = palette.surface;
         let muted = palette.muted;
@@ -409,83 +383,46 @@ impl Render for MobileGuessGame {
           )
           .child(guessed_numbers);
 
-        let minus = div()
-          .id("minus")
-          .w(px(52.0))
-          .h(px(52.0))
-          .flex()
-          .items_center()
-          .justify_center()
-          .rounded_md()
-          .border_1()
-          .border_color(rgb(palette.accent))
-          .bg(rgb(palette.surface))
-          .text_color(rgb(palette.foreground))
-          .text_size(px(26.0))
-          .font_weight(FontWeight::BLACK)
-          .cursor_pointer()
-          .active(|style| style.bg(rgb(palette.accent)))
-          .child("−")
-          .on_click(cx.listener(|this, _, _, cx| this.adjust_current(-1, cx)));
-
-        let current_display = div()
-          .w(px(80.0))
-          .h(px(52.0))
-          .flex()
-          .items_center()
-          .justify_center()
-          .rounded_md()
-          .border_1()
-          .border_color(rgb(palette.border))
-          .bg(rgb(palette.background))
-          .text_color(rgb(palette.accent))
-          .text_size(px(26.0))
-          .font_weight(FontWeight::BLACK)
-          .child(current.to_string());
-
-        let plus = div()
-          .id("plus")
-          .w(px(52.0))
-          .h(px(52.0))
-          .flex()
-          .items_center()
-          .justify_center()
-          .rounded_md()
-          .border_1()
-          .border_color(rgb(palette.accent))
-          .bg(rgb(palette.surface))
-          .text_color(rgb(palette.foreground))
-          .text_size(px(26.0))
-          .font_weight(FontWeight::BLACK)
-          .cursor_pointer()
-          .active(|style| style.bg(rgb(palette.accent)))
-          .child("+")
-          .on_click(cx.listener(|this, _, _, cx| this.adjust_current(1, cx)));
-
-        let guess_button = div()
-          .id("guess")
-          .w(px(120.0))
-          .h(px(52.0))
-          .flex()
-          .items_center()
-          .justify_center()
-          .rounded_md()
-          .bg(rgb(gui_theme::PRIMARY))
-          .text_color(rgb(0xffffff))
-          .text_size(px(20.0))
-          .font_weight(FontWeight::BOLD)
-          .cursor_pointer()
-          .child("Guess")
-          .on_click(cx.listener(|this, _, _, cx| this.submit_guess(cx)));
-
-        let stepper = div()
-          .flex()
-          .items_center()
-          .gap_3()
-          .child(minus)
-          .child(current_display)
-          .child(plus)
-          .child(guess_button);
+        let mut grid = div().flex().flex_wrap().justify_center().gap_2();
+        for number in state.current_buttons() {
+          let guessed = state.guesses.contains(&number);
+          let button = div()
+            .id(("guess", usize::from(number)))
+            .w(px(62.0))
+            .h(px(52.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if guessed {
+              palette.muted
+            } else {
+              palette.accent
+            }))
+            .bg(rgb(if guessed {
+              palette.background
+            } else {
+              palette.surface
+            }))
+            .text_color(rgb(if guessed {
+              palette.muted
+            } else {
+              palette.foreground
+            }))
+            .text_size(px(26.0))
+            .font_weight(FontWeight::BLACK)
+            .child(number.to_string());
+          let button = if guessed {
+            button
+          } else {
+            button
+              .cursor_pointer()
+              .active(|style| style.bg(rgb(palette.accent)))
+              .on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
+          };
+          grid = grid.child(button);
+        }
 
         div()
           .w_full()
@@ -498,7 +435,7 @@ impl Render for MobileGuessGame {
           .px(px(12.0))
           .py(px(8.0))
           .child(game_panel)
-          .child(stepper)
+          .child(grid)
       }
       Screen::Won { attempts } => {
         let replay = div()

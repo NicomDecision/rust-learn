@@ -17,7 +17,7 @@ enum Screen {
   },
   Playing {
     state: GameState,
-    current: u8,
+    input: String,
     message: String,
   },
   Won {
@@ -30,7 +30,7 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
   let mut screen = match initial_level {
     Some(level) => Screen::Playing {
       state: GameState::new(level),
-      current: level.min(),
+      input: String::new(),
       message: "Guess a number!".into(),
     },
     None => Screen::Splash { selected: 0 },
@@ -129,12 +129,14 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
     }
     Screen::Playing {
       state,
-      current,
+      input,
       message,
     } => {
       let text = format!(
-        "{message}\n\nAttempts: {}\nGuessed: {:?}\n\nYour guess: {current}  (←/→ ±1, ↑/↓ ±10, Enter)",
-        state.attempts, state.guesses
+        "{message}\n\nAttempts: {}\nGuessed: {:?}\nChoices: {:?}\n\nYour guess: {input}_",
+        state.attempts,
+        state.guesses,
+        state.current_buttons()
       );
       frame.render_widget(
         Paragraph::new(text).block(
@@ -171,7 +173,7 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
         let level = MODES[*selected].level;
         next_screen = Some(Screen::Playing {
           state: GameState::new(level),
-          current: level.min(),
+          input: String::new(),
           message: "Guess a number!".into(),
         });
       }
@@ -179,19 +181,28 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
     },
     Screen::Playing {
       state,
-      current,
+      input,
       message,
     } => match code {
-      KeyCode::Left | KeyCode::Char('h') => *current = current.saturating_sub(1).max(state.min),
-      KeyCode::Right | KeyCode::Char('l') => *current = (*current + 1).min(state.max),
-      KeyCode::Up | KeyCode::Char('k') => *current = (*current + 10).min(state.max),
-      KeyCode::Down | KeyCode::Char('j') => *current = current.saturating_sub(10).max(state.min),
-      KeyCode::Enter => match state.guess(*current) {
-        GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
-        GuessResult::TooHigh => *message = "Too high!".into(),
-        GuessResult::TooLow => *message = "Too low!".into(),
-        GuessResult::Won { attempts } => next_screen = Some(Screen::Won { attempts }),
-      },
+      KeyCode::Char(ch) if ch.is_ascii_digit() => input.push(ch),
+      KeyCode::Backspace => {
+        input.pop();
+      }
+      KeyCode::Enter => {
+        if let Ok(n) = input.trim().parse::<u8>()
+          && state.current_buttons().contains(&n)
+        {
+          match state.guess(n) {
+            GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
+            GuessResult::TooHigh => *message = "Too high!".into(),
+            GuessResult::TooLow => *message = "Too low!".into(),
+            GuessResult::Won { attempts } => next_screen = Some(Screen::Won { attempts }),
+          }
+        } else {
+          *message = "Pick one of the shown numbers!".into();
+        }
+        input.clear();
+      }
       _ => {}
     },
     Screen::Won { .. } => match code {
