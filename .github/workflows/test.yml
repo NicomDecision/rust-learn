@@ -41,38 +41,28 @@ jobs:
       - name: Check iOS device target
         run: cargo check --manifest-path mobile-rust/Cargo.toml --lib --target aarch64-apple-ios
 
+  build-android:
+    name: Android APK build
+    runs-on: ubuntu-latest
+    needs: [test-android]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/build-android
+        id: android-build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-apk
+          path: ${{ steps.android-build.outputs.apk-path }}
+
   build-ios-ipa:
     name: Unsigned iOS device IPA
     runs-on: macos-latest
+    needs: [test-android, check-ios-linux]
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mobile-rust -> target
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate Xcode project
-        working-directory: ios
-        run: xcodegen generate --spec project.yml
-      - name: Build Rust static library
-        working-directory: mobile-rust
-        run: cargo build --lib --target aarch64-apple-ios --release --features os-logging
-      - name: Build unsigned iOS app
-        run: |
-          xcodebuild -project ios/GuessGame.xcodeproj \
-            -scheme GuessGame \
-            -destination 'generic/platform=iOS' \
-            -configuration Release \
-            -derivedDataPath ios/build \
-            CODE_SIGNING_ALLOWED=NO build
-          test -d ios/build/Build/Products/Release-iphoneos/GuessGame.app
-          mkdir Payload
-          cp -R ios/build/Build/Products/Release-iphoneos/GuessGame.app Payload/
-          ditto -c -k --sequesterRsrc --keepParent Payload guess-game-ios-unsigned.ipa
+      - uses: ./.github/actions/build-ios
+        id: ios-build
       - uses: actions/upload-artifact@v7
         with:
           name: ios-device-ipa
-          path: guess-game-ios-unsigned.ipa
+          path: ${{ steps.ios-build.outputs.ipa-path }}
