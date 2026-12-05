@@ -1,5 +1,6 @@
 use clap::Parser;
 use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use guess_game::game::Level;
 use guess_game::{cli, gui};
 
 #[derive(Parser)]
@@ -9,16 +10,34 @@ struct Args {
   #[arg(short, long)]
   cli: bool,
 
-  /// Number of unique numbers to guess (1-10); skips difficulty menu
-  #[arg(short, long, value_parser = clap::value_parser!(u8).range(1..=10))]
-  limit: Option<u8>,
+  /// Difficulty level; skips difficulty menu
+  #[arg(short, long, value_enum)]
+  level: Option<LevelArg>,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum LevelArg {
+  Easy,
+  Medium,
+  Hard,
+}
+
+impl From<LevelArg> for Level {
+  fn from(arg: LevelArg) -> Self {
+    match arg {
+      LevelArg::Easy => Level::Easy,
+      LevelArg::Medium => Level::Medium,
+      LevelArg::Hard => Level::Hard,
+    }
+  }
 }
 
 fn main() {
   let args = Args::parse();
+  let level: Option<Level> = args.level.map(Level::from);
 
-  if matches!(args.cli, true) {
-    if let Err(error) = cli::run(args.limit) {
+  if args.cli {
+    if let Err(error) = cli::run(level) {
       eprintln!("Application error: {error}");
       std::process::exit(1);
     }
@@ -37,8 +56,7 @@ fn main() {
         ..gpui_kit::component::TitleBar::window_options()
       };
       gpui_kit::open_window(window_options, cx, |window, cx| {
-        let view = cx.new(|cx| gui::GuessGameApp::new(args.limit, window, cx));
-        view
+        cx.new(|cx| gui::GuessGameApp::new(level, window, cx))
       })
       .expect("failed to open game window");
     });

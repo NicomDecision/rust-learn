@@ -1,4 +1,4 @@
-use crate::game::{GameState, GuessResult, MODES};
+use crate::game::{GameState, GuessResult, Level, MODES};
 use crate::gui_theme;
 use gpui::{
   Context, FontWeight, HighlightStyle, Render, StyledText, Window, div, prelude::*, px, rgb,
@@ -27,8 +27,14 @@ fn coin_width_scale(frame: u16) -> f32 {
 
 enum Screen {
   Difficulty,
-  Playing { state: GameState, message: String },
-  Won { attempts: usize },
+  Playing {
+    state: GameState,
+    current: u8,
+    message: String,
+  },
+  Won {
+    attempts: usize,
+  },
 }
 
 pub struct MobileGuessGame {
@@ -80,35 +86,47 @@ impl MobileGuessGame {
     this
   }
 
-  fn start_game(&mut self, limit: u8, cx: &mut Context<Self>) {
+  fn start_game(&mut self, level: Level, cx: &mut Context<Self>) {
     self.screen = Screen::Playing {
-      state: GameState::new(limit),
-      message: "Tap a number to guess".into(),
+      state: GameState::new(level),
+      current: level.min(),
+      message: "Guess a number!".into(),
     };
     self.celebration = None;
     cx.notify();
   }
 
+  fn adjust_current(&mut self, delta: i32, cx: &mut Context<Self>) {
+    if let Screen::Playing { state, current, .. } = &mut self.screen {
+      let value = (*current as i32 + delta).clamp(state.min as i32, state.max as i32) as u8;
+      *current = value;
+    }
+    cx.notify();
+  }
+
+  fn submit_guess(&mut self, cx: &mut Context<Self>) {
+    if let Screen::Playing { current, .. } = &self.screen {
+      let number = *current;
+      self.guess(number, cx);
+    }
+  }
+
   fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
     let mut won = None;
-    let mut celebrate = false;
     self.celebration = None;
-    if let Screen::Playing { state, message } = &mut self.screen {
+    if let Screen::Playing { state, message, .. } = &mut self.screen {
       match state.guess(number) {
-        GuessResult::OutOfRange => *message = "Choose a number from 0 to 10".into(),
-        GuessResult::AlreadyGuessed => *message = format!("You already guessed {number}"),
-        GuessResult::Correct { left } => {
-          *message = format!("Nice! {left} left.");
-          celebrate = left > 0;
-        }
-        GuessResult::Wrong => *message = "Not this time. Try again!".into(),
+        GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
+        GuessResult::TooHigh => *message = "Too high!".into(),
+        GuessResult::TooLow => *message = "Too low!".into(),
         GuessResult::Won { attempts } => won = Some(attempts),
       }
     }
     if let Some(attempts) = won {
       self.screen = Screen::Won { attempts };
-    } else if celebrate && !cx.reduce_motion() {
-      self.celebration = Some(CoinCelebration { frame: 0 });
+      if !cx.reduce_motion() {
+        self.celebration = Some(CoinCelebration { frame: 0 });
+      }
     }
     cx.notify();
   }
@@ -196,47 +214,6 @@ impl MobileGuessGame {
       )
       .child(effect.child(coin))
   }
-
-  fn number_button(
-    &self,
-    number: u8,
-    guessed: bool,
-    palette: gui_theme::GuiPalette,
-    cx: &mut Context<Self>,
-  ) -> impl IntoElement {
-    let color = if guessed {
-      palette.disabled_surface
-    } else {
-      palette.surface
-    };
-    div()
-      .id(("guess", usize::from(number)))
-      .w(px(62.0))
-      .h(px(52.0))
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded_md()
-      .border_1()
-      .border_color(rgb(if guessed { color } else { palette.accent }))
-      .bg(rgb(color))
-      .text_color(rgb(if guessed {
-        palette.disabled_foreground
-      } else {
-        palette.foreground
-      }))
-      .text_size(px(26.0))
-      .font_weight(FontWeight::BLACK)
-      .when(!guessed, |button| {
-        button
-          .cursor_pointer()
-          .active(|style| style.bg(rgb(palette.accent)))
-      })
-      .child(number.to_string())
-      .when(!guessed, |button| {
-        button.on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
-      })
-  }
 }
 
 impl Render for MobileGuessGame {
@@ -301,10 +278,10 @@ impl Render for MobileGuessGame {
         });
 
         let mut modes = div().flex().flex_col().items_center().gap_3();
-        for mode in MODES.iter() {
-          let limit = mode.limit;
+        for (index, mode) in MODES.iter().enumerate() {
+          let level = mode.level;
           let button = div()
-            .id(("mode", usize::from(limit)))
+            .id(("mode", index))
             .w(px(220.0))
             .h(px(52.0))
             .flex()
@@ -315,7 +292,7 @@ impl Render for MobileGuessGame {
             .text_color(rgb(0xffffff))
             .cursor_pointer()
             .child(format!("{}", mode.name))
-            .on_click(cx.listener(move |this, _, _, cx| this.start_game(limit, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx)));
           modes = modes.child(button);
         }
         div()
@@ -340,12 +317,16 @@ impl Render for MobileGuessGame {
           )
           .child(modes)
       }
-      Screen::Playing { state, message } => {
+      Screen::Playing {
+        state,
+        current,
+        message,
+      } => {
         let accent = palette.accent;
         let panel = palette.surface;
         let muted = palette.muted;
         let mut guessed_numbers = div().flex().flex_wrap().gap_2();
-        for number in &state.guessed {
+        for number in &state.guesses {
           guessed_numbers = guessed_numbers.child(
             div()
               .w(px(40.0))
@@ -362,7 +343,7 @@ impl Render for MobileGuessGame {
               .child(number.to_string()),
           );
         }
-        if state.guessed.is_empty() {
+        if state.guesses.is_empty() {
           guessed_numbers = guessed_numbers.child(
             div()
               .text_sm()
@@ -387,14 +368,14 @@ impl Render for MobileGuessGame {
                   .text_sm()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(accent))
-                  .child("TARGETS LEFT"),
+                  .child("ATTEMPTS"),
               )
               .child(
                 div()
                   .text_size(px(48.0))
                   .font_weight(FontWeight::BLACK)
                   .text_color(rgb(palette.foreground))
-                  .child(state.remaining.len().to_string()),
+                  .child(state.attempts.to_string()),
               ),
           );
         let game_panel = div()
@@ -412,9 +393,7 @@ impl Render for MobileGuessGame {
             div()
               .text_sm()
               .font_weight(FontWeight::MEDIUM)
-              .text_color(rgb(if message.starts_with("Nice!") {
-                if dark { 0x6ee7b7 } else { 0x047857 }
-              } else if message.starts_with("Not") {
+              .text_color(rgb(if message.starts_with("Too") {
                 if dark { 0xfca5a5 } else { 0xb91c1c }
               } else {
                 muted
@@ -430,15 +409,83 @@ impl Render for MobileGuessGame {
           )
           .child(guessed_numbers);
 
-        let mut number_pad = div().flex().flex_col().items_center().gap_2();
-        for start in [0_u8, 4, 8] {
-          let mut row = div().flex().gap_2();
-          for number in start..=(start + 3).min(10) {
-            row =
-              row.child(self.number_button(number, state.guessed.contains(&number), palette, cx));
-          }
-          number_pad = number_pad.child(row);
-        }
+        let minus = div()
+          .id("minus")
+          .w(px(52.0))
+          .h(px(52.0))
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_md()
+          .border_1()
+          .border_color(rgb(palette.accent))
+          .bg(rgb(palette.surface))
+          .text_color(rgb(palette.foreground))
+          .text_size(px(26.0))
+          .font_weight(FontWeight::BLACK)
+          .cursor_pointer()
+          .active(|style| style.bg(rgb(palette.accent)))
+          .child("−")
+          .on_click(cx.listener(|this, _, _, cx| this.adjust_current(-1, cx)));
+
+        let current_display = div()
+          .w(px(80.0))
+          .h(px(52.0))
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_md()
+          .border_1()
+          .border_color(rgb(palette.border))
+          .bg(rgb(palette.background))
+          .text_color(rgb(palette.accent))
+          .text_size(px(26.0))
+          .font_weight(FontWeight::BLACK)
+          .child(current.to_string());
+
+        let plus = div()
+          .id("plus")
+          .w(px(52.0))
+          .h(px(52.0))
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_md()
+          .border_1()
+          .border_color(rgb(palette.accent))
+          .bg(rgb(palette.surface))
+          .text_color(rgb(palette.foreground))
+          .text_size(px(26.0))
+          .font_weight(FontWeight::BLACK)
+          .cursor_pointer()
+          .active(|style| style.bg(rgb(palette.accent)))
+          .child("+")
+          .on_click(cx.listener(|this, _, _, cx| this.adjust_current(1, cx)));
+
+        let guess_button = div()
+          .id("guess")
+          .w(px(120.0))
+          .h(px(52.0))
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded_md()
+          .bg(rgb(gui_theme::PRIMARY))
+          .text_color(rgb(0xffffff))
+          .text_size(px(20.0))
+          .font_weight(FontWeight::BOLD)
+          .cursor_pointer()
+          .child("Guess")
+          .on_click(cx.listener(|this, _, _, cx| this.submit_guess(cx)));
+
+        let stepper = div()
+          .flex()
+          .items_center()
+          .gap_3()
+          .child(minus)
+          .child(current_display)
+          .child(plus)
+          .child(guess_button);
 
         div()
           .w_full()
@@ -451,7 +498,7 @@ impl Render for MobileGuessGame {
           .px(px(12.0))
           .py(px(8.0))
           .child(game_panel)
-          .child(number_pad)
+          .child(stepper)
       }
       Screen::Won { attempts } => {
         let replay = div()

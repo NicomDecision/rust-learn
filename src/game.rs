@@ -1,85 +1,90 @@
-// use crate::ui;
-use rand::seq::index;
-// use std::io::{self, BufRead};
+use rand::RngExt;
+
+#[derive(Clone, Copy)]
+pub enum Level {
+  Easy,
+  Medium,
+  Hard,
+}
+
+impl Level {
+  pub fn min(self) -> u8 {
+    1
+  }
+
+  pub fn max(self) -> u8 {
+    match self {
+      Level::Easy => 10,
+      Level::Medium => 50,
+      Level::Hard => 100,
+    }
+  }
+}
 
 pub struct Mode {
   pub name: &'static str,
-  pub limit: u8,
+  pub level: Level,
 }
 
 pub const MODES: [Mode; 3] = [
   Mode {
     name: "Easy",
-    limit: 1,
+    level: Level::Easy,
   },
   Mode {
     name: "Medium",
-    limit: 5,
+    level: Level::Medium,
   },
   Mode {
     name: "Hard",
-    limit: 10,
+    level: Level::Hard,
   },
 ];
-
-pub fn gen_numbers(limit: u8) -> Vec<u8> {
-  assert!(limit > 0 && limit <= 10);
-
-  let mut rng = rand::rng();
-  index::sample(&mut rng, 11, limit as usize)
-    .into_iter()
-    .map(|m| m as u8)
-    .collect()
-}
 
 #[derive(Debug, PartialEq)]
 pub enum GuessResult {
   OutOfRange,
-  AlreadyGuessed,
-  Correct { left: usize },
-  Wrong,
+  TooHigh,
+  TooLow,
   Won { attempts: usize },
 }
 
 pub struct GameState {
-  pub remaining: Vec<u8>,
-  pub guessed: Vec<u8>,
+  pub secret: u8,
+  pub min: u8,
+  pub max: u8,
   pub attempts: usize,
+  pub guesses: Vec<u8>,
 }
 
 impl GameState {
-  pub fn new(limit: u8) -> Self {
+  pub fn new(level: Level) -> Self {
+    let min = level.min();
+    let max = level.max();
+    let secret = rand::rng().random_range(min..=max);
     Self {
-      remaining: gen_numbers(limit),
-      guessed: Vec::new(),
+      secret,
+      min,
+      max,
       attempts: 0,
+      guesses: Vec::new(),
     }
   }
 
   pub fn guess(&mut self, n: u8) -> GuessResult {
-    if n > 10 {
+    if n < self.min || n > self.max {
       return GuessResult::OutOfRange;
     }
-    if self.guessed.contains(&n) {
-      return GuessResult::AlreadyGuessed;
-    }
-
     self.attempts += 1;
-    self.guessed.push(n);
-
-    if self.remaining.contains(&n) {
-      self.remaining.retain(|&x| x != n);
-      if self.remaining.is_empty() {
-        GuessResult::Won {
-          attempts: self.attempts,
-        }
-      } else {
-        GuessResult::Correct {
-          left: self.remaining.len(),
-        }
+    self.guesses.push(n);
+    if n == self.secret {
+      GuessResult::Won {
+        attempts: self.attempts,
       }
+    } else if n > self.secret {
+      GuessResult::TooHigh
     } else {
-      GuessResult::Wrong
+      GuessResult::TooLow
     }
   }
 }
@@ -88,105 +93,65 @@ impl GameState {
 mod tests {
   use super::*;
 
-  fn state_with(remaining: Vec<u8>) -> GameState {
+  fn state_with(secret: u8, min: u8, max: u8) -> GameState {
     GameState {
-      remaining,
-      guessed: Vec::new(),
+      secret,
+      min,
+      max,
       attempts: 0,
+      guesses: Vec::new(),
     }
   }
 
   #[test]
   fn guess_out_of_range_does_not_change_state() {
-    let mut state = state_with(vec![1, 10]);
-
+    let mut state = state_with(5, 1, 10);
+    assert_eq!(state.guess(0), GuessResult::OutOfRange);
     assert_eq!(state.guess(11), GuessResult::OutOfRange);
-    assert_eq!(state.remaining, vec![1, 10]);
-    assert!(state.guessed.is_empty());
     assert_eq!(state.attempts, 0);
+    assert!(state.guesses.is_empty());
   }
 
   #[test]
-  fn guess_already_guessed_does_not_change_attempt_count() {
-    let mut state = state_with(vec![10]);
-    state.guessed.push(10);
-
-    assert_eq!(state.guess(10), GuessResult::AlreadyGuessed);
-    assert_eq!(state.guessed, vec![10]);
-    assert_eq!(state.attempts, 0);
+  fn guess_too_high_records_attempt() {
+    let mut state = state_with(5, 1, 10);
+    assert_eq!(state.guess(8), GuessResult::TooHigh);
+    assert_eq!(state.attempts, 1);
+    assert_eq!(state.guesses, vec![8]);
   }
 
   #[test]
-  fn guess_correct_reports_remaining_targets() {
-    let mut state = state_with(vec![4, 10]);
+  fn guess_too_low_records_attempt() {
+    let mut state = state_with(5, 1, 10);
+    assert_eq!(state.guess(3), GuessResult::TooLow);
+    assert_eq!(state.attempts, 1);
+    assert_eq!(state.guesses, vec![3]);
+  }
 
-    assert_eq!(state.guess(10), GuessResult::Correct { left: 1 });
-    assert_eq!(state.remaining, vec![4]);
-    assert_eq!(state.guessed, vec![10]);
+  #[test]
+  fn guess_won_reports_attempt_count() {
+    let mut state = state_with(5, 1, 10);
+    assert_eq!(state.guess(5), GuessResult::Won { attempts: 1 });
     assert_eq!(state.attempts, 1);
   }
 
   #[test]
-  fn guess_wrong_records_attempt() {
-    let mut state = state_with(vec![4]);
-
-    assert_eq!(state.guess(0), GuessResult::Wrong);
-    assert_eq!(state.remaining, vec![4]);
-    assert_eq!(state.guessed, vec![0]);
-    assert_eq!(state.attempts, 1);
-  }
-
-  #[test]
-  fn guess_won_reports_attempt_count_at_limit() {
-    let mut state = state_with(vec![10]);
-
-    assert_eq!(state.guess(10), GuessResult::Won { attempts: 1 });
-    assert!(state.remaining.is_empty());
-    assert_eq!(state.guessed, vec![10]);
-    assert_eq!(state.attempts, 1);
-  }
-
-  #[test]
-  fn guesses_accept_zero_and_ten_boundaries() {
-    let mut state = state_with(vec![0, 10]);
-
-    assert_eq!(state.guess(0), GuessResult::Correct { left: 1 });
-    assert_eq!(state.guess(10), GuessResult::Won { attempts: 2 });
-  }
-
-  #[test]
-  fn test_gen_numbers_1() {
-    let result = gen_numbers(1);
-    assert_eq!(result.len(), 1);
-  }
-
-  #[test]
-  fn test_gen_numbers_10() {
-    let result = gen_numbers(10);
-    assert_eq!(result.len(), 10);
-  }
-
-  #[test]
-  #[should_panic]
-  fn test_gen_numbers_0_panics() {
-    gen_numbers(0);
-  }
-
-  #[test]
-  fn test_gen_numbers_values_are_unique_and_in_range() {
+  fn secret_is_always_in_range() {
     for _ in 0..100 {
-      let result = gen_numbers(10);
-      let mut sorted = result.clone();
-      sorted.sort();
-      sorted.dedup();
-      assert_eq!(sorted.len(), result.len());
-      assert!(result.iter().all(|&n| n <= 10));
+      let state = GameState::new(Level::Easy);
+      assert!(state.secret >= state.min && state.secret <= state.max);
+    }
+    for _ in 0..100 {
+      let state = GameState::new(Level::Hard);
+      assert!(state.secret >= state.min && state.secret <= state.max);
     }
   }
 
   #[test]
-  #[should_panic]
-  fn test_gen_numbers_above_10_panics() {
-    gen_numbers(11);
+  fn level_ranges_are_expected() {
+    assert_eq!(Level::Easy.min(), 1);
+    assert_eq!(Level::Easy.max(), 10);
+    assert_eq!(Level::Medium.max(), 50);
+    assert_eq!(Level::Hard.max(), 100);
   }
 }
