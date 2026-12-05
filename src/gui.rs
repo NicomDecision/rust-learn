@@ -1,4 +1,4 @@
-use crate::game::{GameState, GuessResult, MODES};
+use crate::game::{GameState, GuessResult, Level, MODES};
 #[path = "gui_theme.rs"]
 mod gui_theme;
 use gpui_kit::{
@@ -26,8 +26,6 @@ struct Palette {
   menu_background: u32,
   menu_foreground: u32,
   accent: u32,
-  disabled_surface: u32,
-  disabled_foreground: u32,
 }
 
 impl Palette {
@@ -47,8 +45,6 @@ impl Palette {
         menu_background: 0x30343b,
         menu_foreground: 0xffffff,
         accent: common.accent,
-        disabled_surface: common.disabled_surface,
-        disabled_foreground: common.disabled_foreground,
       }
     } else {
       Self {
@@ -64,8 +60,6 @@ impl Palette {
         menu_background: 0xe7ebf2,
         menu_foreground: 0x30394a,
         accent: common.accent,
-        disabled_surface: common.disabled_surface,
-        disabled_foreground: common.disabled_foreground,
       }
     }
   }
@@ -84,9 +78,9 @@ pub struct GuessGameApp {
 }
 
 impl GuessGameApp {
-  pub fn new(initial_limit: Option<u8>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let screen = match initial_limit {
-      Some(limit) => playing_screen(limit),
+  pub fn new(initial_level: Option<Level>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    let screen = match initial_level {
+      Some(level) => playing_screen(level),
       None => Screen::Splash { selected: 0 },
     };
     let focus_handle = cx.focus_handle();
@@ -102,7 +96,6 @@ impl GuessGameApp {
   fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let key = event.keystroke.key.as_str();
     let mut next_screen: Option<Screen> = None;
-    let mut guess_to_submit = None;
 
     if key == "escape" {
       cx.quit();
@@ -114,14 +107,12 @@ impl GuessGameApp {
         "up" | "k" => *selected = selected.saturating_sub(1),
         "down" | "j" => *selected = (*selected + 1).min(MODES.len() - 1),
         "enter" => {
-          let limit = MODES[*selected].limit;
-          next_screen = Some(playing_screen(limit));
+          let level = MODES[*selected].level;
+          next_screen = Some(playing_screen(level));
         }
         _ => {}
       },
-      Screen::Playing { .. } => {
-        guess_to_submit = key.parse::<u8>().ok().filter(|number| *number <= 10);
-      }
+      Screen::Playing { .. } => {}
       Screen::Won { .. } => match key {
         "enter" | "y" => next_screen = Some(Screen::Splash { selected: 0 }),
         "n" => cx.quit(),
@@ -129,9 +120,6 @@ impl GuessGameApp {
       },
     }
 
-    if let Some(number) = guess_to_submit {
-      self.guess(number, cx);
-    }
     if let Some(next) = next_screen {
       self.screen = next;
     }
@@ -194,9 +182,9 @@ impl GuessGameApp {
         .text_lg()
         .cursor_pointer()
         .child(mode.name);
-      let mode_limit = mode.limit;
+      let mode_level = mode.level;
       menu = menu.child(button.on_click(cx.listener(move |this, _, window, cx| {
-        this.start_game(mode_limit, window, cx);
+        this.start_game(mode_level, window, cx);
       })));
     }
 
@@ -234,13 +222,15 @@ impl GuessGameApp {
     };
 
     let mut guessed_numbers = div()
+      .id("guesses")
       .h(px(80.0))
+      .overflow_y_scroll()
       .flex()
       .flex_wrap()
       .items_center()
       .justify_center()
       .gap_2();
-    for number in &state.guessed {
+    for number in &state.guesses {
       guessed_numbers = guessed_numbers.child(
         div()
           .w(px(40.0))
@@ -257,7 +247,7 @@ impl GuessGameApp {
           .child(number.to_string()),
       );
     }
-    if state.guessed.is_empty() {
+    if state.guesses.is_empty() {
       guessed_numbers = guessed_numbers.child(
         div()
           .text_sm()
@@ -266,49 +256,53 @@ impl GuessGameApp {
       );
     }
 
-    let mut number_pad = div().flex().flex_col().items_center().gap_2();
-    for start in [0_u8, 4, 8] {
-      let mut row = div().flex().gap_2();
-      for number in start..=(start + 3).min(10) {
-        let guessed = state.guessed.contains(&number);
-        let color = if guessed {
-          palette.disabled_surface
+    let mut grid = div()
+      .w(px(340.0))
+      .flex()
+      .flex_wrap()
+      .justify_center()
+      .gap_2();
+    for number in state.current_buttons() {
+      let guessed = state.guesses.contains(&number);
+      let button = div()
+        .id(("guess", usize::from(number)))
+        .w(px(62.0))
+        .h(px(52.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(if guessed {
+          palette.muted
+        } else {
+          palette.accent
+        }))
+        .bg(rgb(if guessed {
+          palette.background
         } else {
           palette.surface
-        };
-        let button = div()
-          .id(("guess", usize::from(number)))
-          .w(px(62.0))
-          .h(px(52.0))
-          .flex()
-          .items_center()
-          .justify_center()
-          .rounded_md()
-          .border_1()
-          .border_color(rgb(if guessed { color } else { palette.accent }))
-          .bg(rgb(color))
-          .text_color(rgb(if guessed {
-            palette.disabled_foreground
-          } else {
-            palette.foreground
-          }))
-          .text_size(px(26.0))
-          .font_weight(FontWeight::BLACK)
-          .child(number.to_string());
-        let button = if guessed {
-          button
+        }))
+        .text_color(rgb(if guessed {
+          palette.muted
         } else {
-          button
-            .cursor_pointer()
-            .active(|style| style.bg(rgb(palette.accent)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-              window.focus(&this.focus_handle, cx);
-              this.guess(number, cx);
-            }))
-        };
-        row = row.child(button);
-      }
-      number_pad = number_pad.child(row);
+          palette.foreground
+        }))
+        .text_size(px(26.0))
+        .font_weight(FontWeight::BLACK)
+        .child(number.to_string());
+      let button = if guessed {
+        button
+      } else {
+        button
+          .cursor_pointer()
+          .active(|style| style.bg(rgb(palette.accent)))
+          .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            this.guess(number, cx);
+          }))
+      };
+      grid = grid.child(button);
     }
 
     div()
@@ -316,6 +310,8 @@ impl GuessGameApp {
       .w_full()
       .flex()
       .flex_col()
+      .id("playing")
+      .overflow_y_scroll()
       .justify_center()
       .items_center()
       .gap_5()
@@ -342,15 +338,22 @@ impl GuessGameApp {
                   .text_sm()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.accent))
-                  .child("TARGETS LEFT"),
+                  .child("ATTEMPTS"),
               )
               .child(
                 div()
                   .text_size(px(48.0))
                   .font_weight(FontWeight::BLACK)
                   .text_color(rgb(palette.foreground))
-                  .child(state.remaining.len().to_string()),
+                  .child(state.attempts.to_string()),
               ),
+          )
+          .child(
+            div()
+              .text_sm()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.muted))
+              .child(format!("RANGE {}-{}", state.min, state.max)),
           )
           .child(
             div()
@@ -368,12 +371,12 @@ impl GuessGameApp {
           )
           .child(guessed_numbers),
       )
-      .child(number_pad)
+      .child(grid)
       .child(
         div()
           .text_sm()
           .text_color(rgb(palette.hint))
-          .child("Tap a number to guess, or press 0-10"),
+          .child("Pick one of the numbers"),
       )
       .into_any_element()
   }
@@ -486,8 +489,8 @@ impl Render for GuessGameApp {
 }
 
 impl GuessGameApp {
-  fn start_game(&mut self, limit: u8, window: &mut Window, cx: &mut Context<Self>) {
-    self.screen = playing_screen(limit);
+  fn start_game(&mut self, level: Level, window: &mut Window, cx: &mut Context<Self>) {
+    self.screen = playing_screen(level);
     window.focus(&self.focus_handle, cx);
     cx.notify();
   }
@@ -501,22 +504,17 @@ impl GuessGameApp {
     match result {
       Some(GuessResult::OutOfRange) => {
         if let Screen::Playing { message, .. } = &mut self.screen {
-          *message = "Enter a number from 0 to 10!".into();
+          *message = "Enter a number in range!".into();
         }
       }
-      Some(GuessResult::AlreadyGuessed) => {
+      Some(GuessResult::TooHigh) => {
         if let Screen::Playing { message, .. } = &mut self.screen {
-          *message = format!("You already guessed {number}!");
+          *message = "Too high!".into();
         }
       }
-      Some(GuessResult::Correct { left }) => {
+      Some(GuessResult::TooLow) => {
         if let Screen::Playing { message, .. } = &mut self.screen {
-          *message = format!("Nice! {left} left.");
-        }
-      }
-      Some(GuessResult::Wrong) => {
-        if let Screen::Playing { message, .. } = &mut self.screen {
-          *message = "Noooooo. Try again =)".into();
+          *message = "Too low!".into();
         }
       }
       Some(GuessResult::Won { attempts }) => self.screen = Screen::Won { attempts },
@@ -526,9 +524,9 @@ impl GuessGameApp {
   }
 }
 
-fn playing_screen(limit: u8) -> Screen {
+fn playing_screen(level: Level) -> Screen {
   Screen::Playing {
-    state: GameState::new(limit),
-    message: "Guess a number from 0 to 10!".into(),
+    state: GameState::new(level),
+    message: "Guess a number!".into(),
   }
 }

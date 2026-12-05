@@ -1,3 +1,8 @@
+// The mobile frontend is only reachable from the Android/iOS entry points
+// below. On a desktop host build those are compiled out, so every item looks
+// dead. Silence that here without weakening the lint on real mobile targets.
+#![cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+
 mod mobile_gui;
 
 mod game;

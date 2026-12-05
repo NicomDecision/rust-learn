@@ -4,21 +4,26 @@ Guidance for AI coding agents working in this repository.
 
 ## Project
 
-Number-guessing game (`guess-game`) with two frontends sharing one game core:
+Number-guessing game (`guess-game`) with three frontends over one game core:
 
-- **Desktop GUI** — GPUI Kit, the default.
+- **Desktop GUI** — GPUI Kit, default.
 - **Terminal CLI** — Ratatui + crossterm, selected with `--cli`.
+- **Mobile touch UI** — `mobile-rust`, hosted by Android and iOS.
+
+Levels: Easy 1–10, Medium 1–50, Hard 1–100. The GUI and mobile show 10 choices each turn: Easy is fixed 1–10; Medium/Hard show 10 random numbers including the secret, and a wrong guess excludes that number and reshuffles. The CLI accepts any typed number in range.
 
 Rust 2024 edition, requires Rust 1.85+.
 
 ## Crates
 
-Two independent crates, not a single Cargo workspace:
+Two independent crates, not a Cargo workspace:
 
-- `Cargo.toml` (root) — package `guess-game`, desktop binary.
-- `mobile-rust/Cargo.toml` — package `guess-game-android`, a `cdylib`/`staticlib` for the Android and iOS hosts.
+- `Cargo.toml` (root) — package `guess-game`, desktop + CLI binary.
+- `mobile-rust/Cargo.toml` — package `guess-game-android`, a `cdylib`/`staticlib` for Android and iOS.
 
-The root crate and `mobile-rust` are separate. Run Cargo commands in each directory (or use `--manifest-path`) as needed.
+Run Cargo commands in each directory or use `--manifest-path`.
+
+`mobile-rust/src/game.rs` and `mobile-rust/src/gui_theme.rs` are symlinks into root `src/`. Edit the root files; do not replace the symlinks with copies.
 
 ## Commands
 
@@ -26,16 +31,27 @@ The root crate and `mobile-rust` are separate. Run Cargo commands in each direct
 # Build / run desktop (GUI is default)
 cargo build
 cargo run
-cargo run -- --cli           # CLI frontend
-cargo run -- --limit 3       # skip difficulty menu (1-10)
+cargo run -- --cli
+cargo run -- --level hard    # skip menu: easy | medium | hard
 
 # Tests
-cargo test                                        # desktop game + interfaces
-cargo test --manifest-path mobile-rust/Cargo.toml # mobile native library
+cargo test
+cargo test --manifest-path mobile-rust/Cargo.toml
+cargo test --manifest-path mobile-rust/Cargo.toml --features test-support  # headless GPUI layout test
+./android/gradlew -p android :app:testDebugUnitTest
 
 # Lint / format
 cargo clippy --all-targets -- -D warnings
+cargo clippy --manifest-path mobile-rust/Cargo.toml --all-targets -- -D warnings
 cargo fmt --all
+
+# Android build (arm64 only)
+(cd mobile-rust && RUST_FONTCONFIG_DLOPEN=on cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs --platform 26 build --lib --release)
+./android/gradlew -p android :app:assembleDebug
+
+# iOS project (macOS)
+(cd ios && xcodegen generate --spec project.yml)
+xcodebuild -project ios/GuessGame.xcodeproj -scheme GuessGame -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
 ## Code style
@@ -49,26 +65,32 @@ cargo fmt --all
 src/
   main.rs            # entry point, clap args, GUI default / --cli dispatch
   lib.rs             # exports cli, game, gui
-  game.rs            # game logic (GameState, modes) + unit tests
+  game.rs            # game logic (GameState, modes, buttons) + unit tests
   gui.rs             # GPUI Kit desktop frontend
   gui_theme.rs       # color palette
   cli.rs             # Ratatui terminal frontend
   splash_title.txt   # rendered title asset
 mobile-rust/
-  src/lib.rs         # android_main + iOS register_app entry points
-  src/mobile_gui.rs  # touch-first mobile frontend
-  src/game.rs        # mobile copy of game logic
-  src/gui_theme.rs   # mobile theme
-android/             # Gradle APK host
+  src/lib.rs         # Android/iOS entry points, bundled fonts, iOS panic guard
+  src/mobile_gui.rs  # touch-first mobile frontend, theme toggle, coin celebration
+  src/game.rs        # symlink -> ../../src/game.rs
+  src/gui_theme.rs   # symlink -> ../../src/gui_theme.rs
+  assets/fonts/      # DejaVu Sans Mono
+android/             # Gradle APK host (minSdk 26, target 35, arm64-v8a)
 ios/                 # XcodeGen + UIKit host
+.github/actions/     # setup, build-android, build-ios composites
 .github/workflows/   # test.yml, release.yml
 ```
 
 ## Conventions and gotchas
 
-- Game logic lives in `src/game.rs`; the CLI and GUI consume it, they do not reimplement it.
-- Desktop GUI uses `gpui-kit` 0.12.0. `mobile-rust` is pinned to a `gpui-pre`/`gpui-kit` git revision for the experimental mobile backend — do not bump mobile deps casually.
-- Android builds only `arm64-v8a`; x86_64 emulators are unsupported.
-- iOS build/package requires macOS + Xcode 15+. Linux CI only cross-checks the iOS Rust target.
-- CI: `.github/workflows/test.yml` runs desktop, Android, and iOS cross-checks; `release.yml` bumps the patch version and builds Linux/macOS/Android/iOS artifacts on push to `main`.
+- Game logic lives in `src/game.rs`; all frontends consume it. Do not reimplement rules in a UI.
+- `mobile-rust/src/lib.rs` allows dead code on non-mobile host builds so mobile UI modules compile on Linux. Do not remove that attribute.
+- Desktop GUI uses `gpui-kit` 0.12.0. `mobile-rust` pins `gpui-pre` 0.3.10 and `gpui-kit`/`gpui-mobile` git revisions for the experimental mobile backend. Do not bump mobile deps casually.
+- Android requires JDK 17, minSdk 26, compile/target SDK 35, and NDK 27.2.12479018. Build only `arm64-v8a`; x86_64 emulators are unsupported. `RUST_FONTCONFIG_DLOPEN=on` is required for the native build.
+- Android release APKs are debug-signed. Set `APP_VERSION` to override the Gradle `versionName`.
+- Android back gesture requires a second back swipe within 2 seconds to exit (API 34+).
+- iOS build/package requires macOS + Xcode 15+. `ios/project.yml` runs `cargo build` as a pre-build step for device and simulator. Linux CI only cross-checks `aarch64-apple-ios` without `os-logging`.
+- Mobile UI follows the system theme until the user toggles it. Animations are skipped when `reduce_motion` is enabled.
+- CI: `.github/workflows/test.yml` runs desktop tests, mobile tests, iOS cross-check, APK build, and unsigned IPA build. PR runs cancel superseded runs. `release.yml` calls tests with `skip-mobile-builds`, bumps the patch version, tags, builds Linux/macOS/APK/IPA artifacts, and publishes the release.
 - Version bumps are automated in `release.yml`; do not bump `Cargo.toml` version by hand on `main`.

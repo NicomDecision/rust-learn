@@ -1,4 +1,4 @@
-use crate::game::{GameState, GuessResult, MODES};
+use crate::game::{GameState, GuessResult, Level, MODES};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
   Frame,
@@ -25,13 +25,13 @@ enum Screen {
   },
 }
 
-pub fn run(initial_limit: Option<u8>) -> std::io::Result<()> {
+pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
   let mut terminal = ratatui::init();
-  let mut screen = match initial_limit {
-    Some(limit) => Screen::Playing {
-      state: GameState::new(limit),
+  let mut screen = match initial_level {
+    Some(level) => Screen::Playing {
+      state: GameState::new(level),
       input: String::new(),
-      message: "Guess a number from 0 to 10!".into(),
+      message: "Guess a number!".into(),
     },
     None => Screen::Splash { selected: 0 },
   };
@@ -39,12 +39,12 @@ pub fn run(initial_limit: Option<u8>) -> std::io::Result<()> {
 
   loop {
     terminal.draw(|frame| draw(frame, &screen, tick))?;
-    if event::poll(Duration::from_millis(80))? {
-      if let Event::Key(key) = event::read()? {
-        if key.kind == KeyEventKind::Press && handle_key(&mut screen, key.code) {
-          break;
-        }
-      }
+    if event::poll(Duration::from_millis(80))?
+      && let Event::Key(key) = event::read()?
+      && key.kind == KeyEventKind::Press
+      && handle_key(&mut screen, key.code)
+    {
+      break;
     }
     tick = tick.wrapping_add(1);
   }
@@ -133,9 +133,8 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
       message,
     } => {
       let text = format!(
-        "{message}\n\nLeft to guess: {}\nGuessed: {:?}\n\nYour guess: {input}_",
-        state.remaining.len(),
-        state.guessed
+        "{message}\n\nRange: {}-{}\nAttempts: {}\nGuessed: {:?}\n\nYour guess: {input}_",
+        state.min, state.max, state.attempts, state.guesses
       );
       frame.render_widget(
         Paragraph::new(text).block(
@@ -169,11 +168,11 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
       KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
       KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(MODES.len() - 1),
       KeyCode::Enter => {
-        let limit = MODES[*selected].limit;
+        let level = MODES[*selected].level;
         next_screen = Some(Screen::Playing {
-          state: GameState::new(limit),
+          state: GameState::new(level),
           input: String::new(),
-          message: "Guess a number from 0 to 10!".into(),
+          message: "Guess a number!".into(),
         });
       }
       _ => {}
@@ -188,16 +187,15 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
         input.pop();
       }
       KeyCode::Enter => {
-        if let Ok(n) = input.trim().parse::<u8>() {
-          match state.guess(n) {
-            GuessResult::OutOfRange => *message = "Enter a number from 0 to 10!".into(),
-            GuessResult::AlreadyGuessed => *message = format!("You already guessed {n}!"),
-            GuessResult::Correct { left } => *message = format!("Nice! {left} left."),
-            GuessResult::Wrong => *message = "Noooooo. Try again =)".into(),
+        match input.trim().parse::<u8>() {
+          Ok(n) if state.guesses.contains(&n) => *message = format!("Already guessed {n}!"),
+          Ok(n) => match state.guess(n) {
+            GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
+            GuessResult::TooHigh => *message = "Too high!".into(),
+            GuessResult::TooLow => *message = "Too low!".into(),
             GuessResult::Won { attempts } => next_screen = Some(Screen::Won { attempts }),
-          }
-        } else {
-          *message = "Please enter a valid number.".into();
+          },
+          Err(_) => *message = "Enter a number.".into(),
         }
         input.clear();
       }
@@ -215,4 +213,98 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
     *screen = next;
   }
   false
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn playing(level: Level) -> Screen {
+    Screen::Playing {
+      state: GameState::new(level),
+      input: String::new(),
+      message: String::new(),
+    }
+  }
+
+  #[test]
+  fn typed_guess_outside_choices_is_accepted() {
+    let mut screen = playing(Level::Medium);
+    let secret = match &screen {
+      Screen::Playing { state, .. } => state.secret,
+      _ => unreachable!(),
+    };
+    let guess = if secret == 1 { 2 } else { 1 };
+    for ch in guess.to_string().chars() {
+      handle_key(&mut screen, KeyCode::Char(ch));
+    }
+    handle_key(&mut screen, KeyCode::Enter);
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 1);
+        assert!(
+          message.as_str() == "Too high!" || message.as_str() == "Too low!",
+          "{message}"
+        );
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
+
+  #[test]
+  fn out_of_range_input_is_rejected() {
+    let mut screen = playing(Level::Medium);
+    for ch in "100".chars() {
+      handle_key(&mut screen, KeyCode::Char(ch));
+    }
+    handle_key(&mut screen, KeyCode::Enter);
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 0);
+        assert_eq!(message.as_str(), "Enter a number in range!");
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
+
+  #[test]
+  fn non_numeric_input_is_rejected() {
+    let mut screen = playing(Level::Easy);
+    handle_key(&mut screen, KeyCode::Char('x'));
+    handle_key(&mut screen, KeyCode::Enter);
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 0);
+        assert_eq!(message.as_str(), "Enter a number.");
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
+
+  #[test]
+  fn repeated_guess_shows_already_guessed() {
+    let mut screen = playing(Level::Easy);
+    let secret = match &screen {
+      Screen::Playing { state, .. } => state.secret,
+      _ => unreachable!(),
+    };
+    let n = if secret == 1 { 2 } else { 1 };
+    for _ in 0..2 {
+      for ch in n.to_string().chars() {
+        handle_key(&mut screen, KeyCode::Char(ch));
+      }
+      handle_key(&mut screen, KeyCode::Enter);
+    }
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 1);
+        assert_eq!(message.as_str(), format!("Already guessed {n}!").as_str());
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
 }

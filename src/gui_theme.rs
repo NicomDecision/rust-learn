@@ -6,8 +6,6 @@ pub struct GuiPalette {
   pub muted: u32,
   pub accent: u32,
   pub border: u32,
-  pub disabled_surface: u32,
-  pub disabled_foreground: u32,
 }
 
 impl GuiPalette {
@@ -20,8 +18,6 @@ impl GuiPalette {
         muted: 0xb8c0cc,
         accent: 0xa78bfa,
         border: 0x454052,
-        disabled_surface: 0x30313e,
-        disabled_foreground: 0xffffff,
       }
     } else {
       Self {
@@ -31,8 +27,6 @@ impl GuiPalette {
         muted: 0x596579,
         accent: 0x6d5bd0,
         border: 0xd8d2ed,
-        disabled_surface: 0xe2e8f0,
-        disabled_foreground: 0x64748b,
       }
     }
   }
