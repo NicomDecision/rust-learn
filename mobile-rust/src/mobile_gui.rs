@@ -540,20 +540,44 @@ impl Render for MobileGuessGame {
           .child(theme_button),
       )
       .child(content_area);
-    // Debug-only smoke marker: if this magenta quad is visible the solid-quad
-    // render path works. Remove once the iOS rendering issue is resolved.
-    #[cfg(debug_assertions)]
-    {
-      app = app.child(
+    // TEMPORARY calibration markers. Remove after diagnosing the iOS layout.
+    app = app
+      .child(
         div()
           .absolute()
-          .top(px(120.0))
-          .left(px(12.0))
-          .w(px(32.0))
-          .h(px(32.0))
-          .bg(rgb(0xff00ff)),
+          .top(px(0.0))
+          .left(px(0.0))
+          .w(px(40.0))
+          .h(px(40.0))
+          .bg(rgb(0xff0000)),
+      )
+      .child(
+        div()
+          .absolute()
+          .top(px(50.0))
+          .left(px(0.0))
+          .w(px(40.0))
+          .h(px(40.0))
+          .bg(rgb(0x00ff00)),
+      )
+      .child(
+        div()
+          .absolute()
+          .top(px(200.0))
+          .left(px(200.0))
+          .w(px(40.0))
+          .h(px(40.0))
+          .bg(rgb(0x3366ff)),
+      )
+      .child(
+        div()
+          .absolute()
+          .top(px(300.0))
+          .left(px(10.0))
+          .text_size(px(24.0))
+          .text_color(rgb(0xffffff))
+          .child("HELLO"),
       );
-    }
     if let Some(celebration) = &self.celebration {
       app = app.child(Self::coin_overlay(celebration.frame, dark));
     }
