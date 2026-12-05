@@ -222,6 +222,9 @@ impl GuessGameApp {
     };
 
     let mut guessed_numbers = div()
+      .id("guesses")
+      .h(px(80.0))
+      .overflow_y_scroll()
       .flex()
       .flex_wrap()
       .items_center()
@@ -342,6 +345,13 @@ impl GuessGameApp {
                   .text_color(rgb(palette.foreground))
                   .child(state.attempts.to_string()),
               ),
+          )
+          .child(
+            div()
+              .text_sm()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.muted))
+              .child(format!("RANGE {}-{}", state.min, state.max)),
           )
           .child(
             div()

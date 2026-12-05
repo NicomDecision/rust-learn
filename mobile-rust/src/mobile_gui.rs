@@ -299,7 +299,13 @@ impl Render for MobileGuessGame {
         let accent = palette.accent;
         let panel = palette.surface;
         let muted = palette.muted;
-        let mut guessed_numbers = div().flex().flex_wrap().gap_2();
+        let mut guessed_numbers = div()
+          .id("guesses")
+          .h(px(80.0))
+          .overflow_y_scroll()
+          .flex()
+          .flex_wrap()
+          .gap_2();
         for number in &state.guesses {
           guessed_numbers = guessed_numbers.child(
             div()
@@ -373,6 +379,13 @@ impl Render for MobileGuessGame {
                 muted
               }))
               .child(message.clone()),
+          )
+          .child(
+            div()
+              .text_sm()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(muted))
+              .child(format!("RANGE {}-{}", state.min, state.max)),
           )
           .child(
             div()

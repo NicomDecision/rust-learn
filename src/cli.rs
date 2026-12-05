@@ -133,10 +133,8 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64) {
       message,
     } => {
       let text = format!(
-        "{message}\n\nAttempts: {}\nGuessed: {:?}\nChoices: {:?}\n\nYour guess: {input}_",
-        state.attempts,
-        state.guesses,
-        state.current_buttons()
+        "{message}\n\nRange: {}-{}\nAttempts: {}\nGuessed: {:?}\n\nYour guess: {input}_",
+        state.min, state.max, state.attempts, state.guesses
       );
       frame.render_widget(
         Paragraph::new(text).block(
@@ -189,17 +187,14 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
         input.pop();
       }
       KeyCode::Enter => {
-        if let Ok(n) = input.trim().parse::<u8>()
-          && state.current_buttons().contains(&n)
-        {
-          match state.guess(n) {
+        match input.trim().parse::<u8>() {
+          Ok(n) => match state.guess(n) {
             GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
             GuessResult::TooHigh => *message = "Too high!".into(),
             GuessResult::TooLow => *message = "Too low!".into(),
             GuessResult::Won { attempts } => next_screen = Some(Screen::Won { attempts }),
-          }
-        } else {
-          *message = "Pick one of the shown numbers!".into();
+          },
+          Err(_) => *message = "Enter a number.".into(),
         }
         input.clear();
       }
@@ -217,4 +212,59 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
     *screen = next;
   }
   false
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn playing(level: Level) -> Screen {
+    Screen::Playing {
+      state: GameState::new(level),
+      input: String::new(),
+      message: String::new(),
+    }
+  }
+
+  #[test]
+  fn typed_guess_outside_choices_is_accepted() {
+    let mut screen = playing(Level::Medium);
+    let secret = match &screen {
+      Screen::Playing { state, .. } => state.secret,
+      _ => unreachable!(),
+    };
+    let guess = if secret == 1 { 2 } else { 1 };
+    for ch in guess.to_string().chars() {
+      handle_key(&mut screen, KeyCode::Char(ch));
+    }
+    handle_key(&mut screen, KeyCode::Enter);
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 1);
+        assert!(
+          message.as_str() == "Too high!" || message.as_str() == "Too low!",
+          "{message}"
+        );
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
+
+  #[test]
+  fn out_of_range_input_is_rejected() {
+    let mut screen = playing(Level::Medium);
+    for ch in "100".chars() {
+      handle_key(&mut screen, KeyCode::Char(ch));
+    }
+    handle_key(&mut screen, KeyCode::Enter);
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 0);
+        assert_eq!(message.as_str(), "Enter a number in range!");
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
 }

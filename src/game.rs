@@ -114,7 +114,7 @@ impl GameState {
       };
     }
     self.attempts += 1;
-    self.guesses.push(n);
+    self.guesses.insert(0, n);
     if n == self.secret {
       GuessResult::Won {
         attempts: self.attempts,
@@ -170,6 +170,14 @@ mod tests {
     assert_eq!(state.guess(3), GuessResult::TooLow);
     assert_eq!(state.attempts, 1);
     assert_eq!(state.guesses, vec![3]);
+  }
+
+  #[test]
+  fn guesses_are_newest_first() {
+    let mut state = state_with(10, 1, 20);
+    state.guess(3);
+    state.guess(5);
+    assert_eq!(state.guesses, vec![5, 3]);
   }
 
   #[test]
