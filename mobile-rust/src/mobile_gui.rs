@@ -62,6 +62,14 @@ impl MobileGuessGame {
       celebration: None,
       theme_override: false,
     };
+    #[cfg(target_os = "ios")]
+    log::info!(
+      target: "startup",
+      "bounds={:?} viewport={:?} scale={}",
+      window.bounds(),
+      window.viewport_size(),
+      window.scale_factor()
+    );
     cx.observe_window_appearance(window, |this, window, cx| {
       if !this.theme_override {
         Theme::sync_system_appearance(Some(window), cx);
@@ -503,8 +511,11 @@ impl Render for MobileGuessGame {
       }));
 
     let content_area = div()
-      .w_full()
-      .flex_1()
+      .absolute()
+      .top(px(80.0))
+      .right(px(0.0))
+      .bottom(px(0.0))
+      .left(px(0.0))
       .flex()
       .flex_col()
       .items_center()
@@ -512,23 +523,24 @@ impl Render for MobileGuessGame {
       .gap_6()
       .child(content);
 
+    let header = div()
+      .absolute()
+      .top(px(0.0))
+      .right(px(0.0))
+      .left(px(0.0))
+      .h(px(80.0))
+      .flex()
+      .items_end()
+      .justify_end()
+      .p(px(8.0))
+      .child(theme_button);
+
     let mut app = div()
       .relative()
       .size_full()
-      .flex()
-      .flex_col()
       .bg(rgb(palette.background))
       .text_color(rgb(palette.foreground))
-      .child(
-        div()
-          .w_full()
-          .h(px(80.0))
-          .flex()
-          .items_end()
-          .justify_end()
-          .p(px(8.0))
-          .child(theme_button),
-      )
+      .child(header)
       .child(content_area);
     if let Some(celebration) = &self.celebration {
       app = app.child(Self::coin_overlay(celebration.frame, dark));
