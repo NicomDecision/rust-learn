@@ -267,4 +267,19 @@ mod tests {
       _ => panic!("game should still be in progress"),
     }
   }
+
+  #[test]
+  fn non_numeric_input_is_rejected() {
+    let mut screen = playing(Level::Easy);
+    handle_key(&mut screen, KeyCode::Char('x'));
+    handle_key(&mut screen, KeyCode::Enter);
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 0);
+        assert_eq!(message.as_str(), "Enter a number.");
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
 }

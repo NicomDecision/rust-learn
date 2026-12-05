@@ -251,4 +251,39 @@ mod tests {
     state.guess(victim);
     assert!(!state.current_buttons().contains(&victim));
   }
+
+  #[test]
+  fn easy_buttons_stay_fixed_after_guesses() {
+    let mut state = state_with(5, 1, 10);
+    state.guess(3);
+    state.guess(7);
+    assert_eq!(state.current_buttons(), (1..=10).collect::<Vec<_>>());
+  }
+
+  #[test]
+  fn wide_buttons_stay_valid_after_many_wrong_guesses() {
+    let mut state = state_with(50, 1, 100);
+    for n in 1..=40u8 {
+      state.guess(n);
+    }
+    let buttons = state.current_buttons();
+    assert_eq!(buttons.len(), 10);
+    assert!(buttons.contains(&state.secret));
+    for n in &state.guesses {
+      assert!(!buttons.contains(n), "{n} must not be offered again");
+    }
+    let mut sorted = buttons.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), buttons.len());
+  }
+
+  #[test]
+  fn buttons_shrink_when_few_candidates_remain() {
+    let mut state = state_with(20, 1, 20);
+    for n in 1..=15u8 {
+      state.guess(n);
+    }
+    assert_eq!(state.current_buttons(), vec![16, 17, 18, 19, 20]);
+  }
 }
