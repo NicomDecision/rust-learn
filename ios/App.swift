@@ -140,7 +140,6 @@ private final class GameViewController: UIViewController {
     private var errorLabel: UILabel?
     private var retryButton: UIButton?
     private var hasRetried = false
-    private var calibrationInstalled = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -211,46 +210,6 @@ private final class GameViewController: UIViewController {
         startGame()
     }
 
-    // TEMPORARY calibration overlay. Remove after diagnosing the iOS layout.
-    private func installCalibrationOverlay() {
-        guard !calibrationInstalled else { return }
-        calibrationInstalled = true
-
-        let border = UIView()
-        border.translatesAutoresizingMaskIntoConstraints = false
-        border.isUserInteractionEnabled = false
-        border.layer.borderColor = UIColor.red.cgColor
-        border.layer.borderWidth = 2
-        view.addSubview(border)
-
-        let dot = UIView()
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        dot.isUserInteractionEnabled = false
-        dot.backgroundColor = .cyan
-        dot.layer.cornerRadius = 6
-        view.addSubview(dot)
-
-        let label = UILabel()
-        label.text = "CENTER"
-        label.textColor = .cyan
-        label.font = .boldSystemFont(ofSize: 12)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-
-        NSLayoutConstraint.activate([
-            border.topAnchor.constraint(equalTo: view.topAnchor),
-            border.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            border.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            border.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            dot.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            dot.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 12),
-            dot.heightAnchor.constraint(equalToConstant: 12),
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.topAnchor.constraint(equalTo: dot.bottomAnchor, constant: 6),
-        ])
-    }
-
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard let gameView else { return }
@@ -258,7 +217,6 @@ private final class GameViewController: UIViewController {
         // no layout pass ran after the view was attached.
         gameView.setNeedsLayout()
         gameView.layoutIfNeeded()
-        installCalibrationOverlay()
         if displayLink == nil {
             let link = CADisplayLink(target: self, selector: #selector(renderFrame))
             link.add(to: .main, forMode: .common)
