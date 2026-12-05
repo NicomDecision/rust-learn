@@ -310,6 +310,8 @@ impl GuessGameApp {
       .w_full()
       .flex()
       .flex_col()
+      .id("playing")
+      .overflow_y_scroll()
       .justify_center()
       .items_center()
       .gap_5()

@@ -10,7 +10,7 @@ Number-guessing game (`guess-game`) with three frontends over one game core:
 - **Terminal CLI** — Ratatui + crossterm, selected with `--cli`.
 - **Mobile touch UI** — `mobile-rust`, hosted by Android and iOS.
 
-Levels: Easy 1–10, Medium 1–50, Hard 1–100. Each turn shows 10 choices. Easy is fixed 1–10. Medium/Hard show 10 random numbers including the secret; a wrong guess excludes that number and reshuffles. Guess input is restricted to the shown choices.
+Levels: Easy 1–10, Medium 1–50, Hard 1–100. The GUI and mobile show 10 choices each turn: Easy is fixed 1–10; Medium/Hard show 10 random numbers including the secret, and a wrong guess excludes that number and reshuffles. The CLI accepts any typed number in range.
 
 Rust 2024 edition, requires Rust 1.85+.
 

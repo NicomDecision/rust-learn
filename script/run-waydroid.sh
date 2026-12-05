@@ -88,3 +88,4 @@ fi
 
 echo "==> launching $app_id"
 waydroid app launch "$app_id"
+echo "   (Waydroid returns here even if the app crashes; check the window)"

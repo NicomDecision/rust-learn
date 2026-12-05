@@ -14,6 +14,7 @@
 #   CID           guest vsock CID (default: 3)
 #   REPO_SLUG     GitHub repo holding the release (default: NicomUA/rust-learn)
 #   VPHONE_IPA    path to an existing .ipa (skips the download)
+#   VPHONE_REFRESH  set to 1 to re-download an already-cached .ipa
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,23 +59,18 @@ installer="$vphone/tools/install-ipa.py"
 }
 
 if [ -z "$ipa" ]; then
+  command -v gh >/dev/null || {
+    echo "error: gh not found; install GitHub CLI or pass an IPA path" >&2
+    exit 1
+  }
   mkdir -p "$ipa_dir"
   ipa="$ipa_dir/$asset"
-  echo "==> downloading latest $asset from $repo_slug"
-  url="$(
-    curl -fsSL "https://api.github.com/repos/$repo_slug/releases/latest" |
-      python3 -c '
-import json, sys
-assets = json.load(sys.stdin).get("assets", [])
-print(next((a["browser_download_url"] for a in assets if a["name"] == sys.argv[1]), ""))
-' "$asset"
-  )"
-  if [ -z "$url" ]; then
-    echo "error: no $asset asset in the latest $repo_slug release" >&2
-    exit 1
+  if [ -f "$ipa" ] && [ "${VPHONE_REFRESH:-0}" != 1 ]; then
+    echo "==> using cached $ipa (set VPHONE_REFRESH=1 to re-download)"
+  else
+    echo "==> downloading latest $asset from $repo_slug"
+    gh release download --repo "$repo_slug" --pattern "$asset" --dir "$ipa_dir" --clobber
   fi
-  curl -fL --retry 3 -o "$ipa.part" "$url"
-  mv "$ipa.part" "$ipa"
 fi
 [ -f "$ipa" ] || {
   echo "error: IPA not found: $ipa" >&2

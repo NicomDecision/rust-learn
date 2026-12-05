@@ -4,7 +4,7 @@ plugins {
 
 // ABIs to package. Defaults to the release ABI; pass -Pabi=x86_64 to build an
 // emulator/Waydroid APK instead.
-val abis = (providers.gradleProperty("abi").orNull ?: "arm64-v8a")
+val abis = (providers.gradleProperty("abi").orNull?.takeIf { it.isNotBlank() } ?: "arm64-v8a")
   .split(',')
   .map { it.trim() }
   .filter { it.isNotEmpty() }

@@ -188,6 +188,7 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
       }
       KeyCode::Enter => {
         match input.trim().parse::<u8>() {
+          Ok(n) if state.guesses.contains(&n) => *message = format!("Already guessed {n}!"),
           Ok(n) => match state.guess(n) {
             GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
             GuessResult::TooHigh => *message = "Too high!".into(),
@@ -278,6 +279,30 @@ mod tests {
       Screen::Playing { state, message, .. } => {
         assert_eq!(state.attempts, 0);
         assert_eq!(message.as_str(), "Enter a number.");
+      }
+      _ => panic!("game should still be in progress"),
+    }
+  }
+
+  #[test]
+  fn repeated_guess_shows_already_guessed() {
+    let mut screen = playing(Level::Easy);
+    let secret = match &screen {
+      Screen::Playing { state, .. } => state.secret,
+      _ => unreachable!(),
+    };
+    let n = if secret == 1 { 2 } else { 1 };
+    for _ in 0..2 {
+      for ch in n.to_string().chars() {
+        handle_key(&mut screen, KeyCode::Char(ch));
+      }
+      handle_key(&mut screen, KeyCode::Enter);
+    }
+
+    match &screen {
+      Screen::Playing { state, message, .. } => {
+        assert_eq!(state.attempts, 1);
+        assert_eq!(message.as_str(), format!("Already guessed {n}!").as_str());
       }
       _ => panic!("game should still be in progress"),
     }

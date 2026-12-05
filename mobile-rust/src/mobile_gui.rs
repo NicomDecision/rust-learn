@@ -439,6 +439,7 @@ impl Render for MobileGuessGame {
 
         div()
           .w_full()
+          .max_w(px(420.0))
           .h_full()
           .flex()
           .flex_col()
