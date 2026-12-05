@@ -62,6 +62,14 @@ impl MobileGuessGame {
       celebration: None,
       theme_override: false,
     };
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    log::info!(
+      target: "startup",
+      "GPUI window bounds={:?} viewport={:?} scale={}",
+      window.bounds(),
+      window.viewport_size(),
+      window.scale_factor()
+    );
     cx.observe_window_appearance(window, |this, window, cx| {
       if !this.theme_override {
         Theme::sync_system_appearance(Some(window), cx);
@@ -492,6 +500,8 @@ impl Render for MobileGuessGame {
           .h(px(24.0)),
       )
       .on_click(cx.listener(|this, _, _, cx| {
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        log::info!(target: "startup", "theme toggled from dark={}", Theme::global(cx).is_dark());
         let mode = if Theme::global(cx).is_dark() {
           ThemeMode::Light
         } else {
@@ -530,6 +540,20 @@ impl Render for MobileGuessGame {
           .child(theme_button),
       )
       .child(content_area);
+    // Debug-only smoke marker: if this magenta quad is visible the solid-quad
+    // render path works. Remove once the iOS rendering issue is resolved.
+    #[cfg(debug_assertions)]
+    {
+      app = app.child(
+        div()
+          .absolute()
+          .top(px(120.0))
+          .left(px(12.0))
+          .w(px(32.0))
+          .h(px(32.0))
+          .bg(rgb(0xff00ff)),
+      );
+    }
     if let Some(celebration) = &self.celebration {
       app = app.child(Self::coin_overlay(celebration.frame, dark));
     }
