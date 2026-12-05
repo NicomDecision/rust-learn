@@ -58,6 +58,7 @@ xcodebuild -project ios/GuessGame.xcodeproj -scheme GuessGame -destination 'gene
 
 - 2-space indentation (see `rustfmt.toml`).
 - `cargo fmt` before committing; `cargo clippy` must stay clean.
+- Comments stay short and sparse: explain non-obvious intent, constraints, or tradeoffs only. Do not narrate the code or write long doc blocks.
 
 ## Structure
 

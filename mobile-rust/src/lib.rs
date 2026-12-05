@@ -61,6 +61,11 @@ fn android_main(app: android_activity::AndroidApp) {
     }
     cx.activate(true);
   });
+
+  // gpui-mobile's platform globals can't be re-initialised for a recreated
+  // Activity, so end the process with it; the next launch cold-starts.
+  log::info!("android_main: event loop exited — terminating process");
+  std::process::exit(0);
 }
 
 /// Register the bundled monospace font with GPUI's text system.
