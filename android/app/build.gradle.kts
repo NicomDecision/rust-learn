@@ -2,6 +2,13 @@ plugins {
   id("com.android.application")
 }
 
+// ABIs to package. Defaults to the release ABI; pass -Pabi=x86_64 to build an
+// emulator/Waydroid APK instead.
+val abis = (providers.gradleProperty("abi").orNull ?: "arm64-v8a")
+  .split(',')
+  .map { it.trim() }
+  .filter { it.isNotEmpty() }
+
 android {
   namespace = "com.nicomua.guessgame"
   compileSdk = 35
@@ -13,7 +20,7 @@ android {
     versionCode = 1
     versionName = providers.environmentVariable("APP_VERSION").getOrElse("0.1.8")
     ndk {
-      abiFilters += listOf("arm64-v8a")
+      abiFilters += abis
     }
     manifestPlaceholders["nativeLibraryName"] = "guess_game"
   }
