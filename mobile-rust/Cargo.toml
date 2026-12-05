@@ -14,6 +14,8 @@ default = []
 # (see ios/project.yml); left off for the Linux `cargo check` because oslog
 # compiles a tiny C shim against the Apple SDK (`<os/log.h>`).
 os-logging = ["dep:oslog"]
+# Enables GPUI's headless test window so UI layout can be asserted on Linux.
+test-support = ["gpui/test-support"]
 
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.4", default-features = false }

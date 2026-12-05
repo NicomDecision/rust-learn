@@ -541,6 +541,47 @@ impl Render for MobileGuessGame {
 mod tests {
   use super::{COIN_PIXELS, coin_width_scale};
 
+  #[cfg(feature = "test-support")]
+  #[gpui::test]
+  fn difficulty_screen_lays_out_its_controls(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    cx.update(|cx| {
+      gpui_kit::init(cx);
+      gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
+    });
+
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+      let content = cx.new(|cx| super::MobileGuessGame::new(window, cx));
+      gpui_kit::component::Root::new(content, window, cx)
+    });
+
+    cx.update(|window, cx| {
+      let _ = window.draw(cx);
+      let quads = window.painted_quads();
+      let mode_button_color: gpui::Hsla = gpui::rgb(crate::gui_theme::PRIMARY).into();
+      let mode_quads: Vec<_> = quads
+        .iter()
+        .filter(|quad| quad.background.as_solid() == Some(mode_button_color))
+        .collect();
+      eprintln!(
+        "viewport={:?} quads={} mode_quads={}",
+        window.viewport_size(),
+        quads.len(),
+        mode_quads.len()
+      );
+      for quad in &mode_quads {
+        eprintln!("  mode quad {:?}", quad.bounds);
+      }
+      assert!(
+        mode_quads
+          .iter()
+          .any(|quad| quad.bounds.size.width.0 > 0.0 && quad.bounds.size.height.0 > 0.0),
+        "difficulty mode buttons were not laid out: {mode_quads:?}"
+      );
+    });
+  }
+
   #[test]
   fn coin_sprite_is_seven_by_seven() {
     assert_eq!(COIN_PIXELS.len(), 7);

@@ -35,6 +35,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 private final class GPUIEmbeddedView: UIView {
     private let gpuiWindow: UnsafeMutableRawPointer
     private let contentController: UIViewController
+    private var lastPublishedSize: CGSize = .zero
 
     /// Starts GPUI and builds the embedded view.
     ///
@@ -86,22 +87,46 @@ private final class GPUIEmbeddedView: UIView {
 
     func attach(to parent: UIViewController) {
         parent.addChild(contentController)
+        // The host owns the GPUI view's frame (see layoutSubviews). Clearing the
+        // autoresizing mask keeps UIKit from resizing the view before it can
+        // publish the new geometry to GPUI.
+        contentController.view.autoresizingMask = []
         addSubview(contentController.view)
+        contentController.view.frame = bounds
         contentController.didMove(toParent: parent)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 0, bounds.height > 0,
-              contentController.view.frame != bounds else {
+        guard bounds.width > 0, bounds.height > 0 else {
             return
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentController.view.frame = bounds
+        // Always publish the host's geometry. UIKit may have resized the child
+        // view through its autoresizing mask before this runs, so comparing the
+        // frames here used to hide the change from GPUI. GPUI starts with
+        // `UIScreen.main.bounds`; when the app is shown in a smaller window
+        // (iPad windowing, Stage Manager, Split View) or is letterboxed, the
+        // content would otherwise be laid out for the full screen and end up
+        // outside the visible view. `gpui_ios_layout_view` is a no-op when the
+        // size already matches.
         gpui_ios_layout_view(gpuiWindow)
         drawFrame()
         CATransaction.commit()
+
+        if lastPublishedSize != bounds.size {
+            lastPublishedSize = bounds.size
+            startupLogger.info(
+                "GPUI host=\(self.bounds.width, privacy: .public)x\(self.bounds.height, privacy: .public) screen=\(UIScreen.main.bounds.width, privacy: .public)x\(UIScreen.main.bounds.height, privacy: .public)"
+            )
+        }
     }
 
     func drawFrame() {
@@ -187,9 +212,16 @@ private final class GameViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard gameView != nil else { return }
-        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
-        displayLink?.add(to: .main, forMode: .common)
+        guard let gameView else { return }
+        // Publish the final geometry before the first display-link tick in case
+        // no layout pass ran after the view was attached.
+        gameView.setNeedsLayout()
+        gameView.layoutIfNeeded()
+        if displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(renderFrame))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
