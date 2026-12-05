@@ -10,6 +10,11 @@ on:
         default: false
   workflow_dispatch:
 
+# A new run for the same PR cancels the previous in-progress run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-root:
     name: Desktop unit tests
