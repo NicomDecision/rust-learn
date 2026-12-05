@@ -57,7 +57,7 @@ jobs:
   build-ios-ipa:
     name: Unsigned iOS device IPA
     runs-on: macos-latest
-    needs: [test-android, check-ios-linux]
+    needs: [check-ios-linux]
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/build-ios
