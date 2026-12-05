@@ -1,1 +1,1 @@
-include!("../../src/game.rs");
+../../src/game.rs
