@@ -15,10 +15,10 @@ One binary, two frontends:
 | Medium | 1–50  |
 | Hard   | 1–100 |
 
-Each turn shows 10 choices:
+Each turn shows 10 choices (20 on Hard in the GUI and mobile; the CLI accepts any typed number):
 
 - **Easy** always shows 1–10.
-- **Medium/Hard** show 10 random numbers from the range. The secret is always included. A wrong guess removes that number and reshuffles the choices.
+- **Medium** shows 10 random numbers from the range; **Hard** shows 20. The secret is always included. A wrong guess removes that number and reshuffles the choices.
 
 Win by picking the secret. Wrong picks report too high or too low. Fewer attempts is better.
 
@@ -94,17 +94,42 @@ APKs are written to `android/app/build/outputs/apk/`. The build supports only `a
 
 ## iOS
 
-Requires macOS, Xcode 15+, and XcodeGen. The Xcode project runs the Rust static-library build as a pre-build step for device and Apple Silicon simulator targets.
+Requires macOS, Xcode 15+, XcodeGen, and iOS 16+ on the target. The Xcode project runs the Rust static-library build as a pre-build step for device and Apple Silicon simulator targets. Intel simulators are not supported.
+
+Set up once:
 
 ```bash
 brew install xcodegen
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 (cd ios && xcodegen generate --spec project.yml)
+```
+
+Build and run in the simulator:
+
+```bash
+xcodebuild -project ios/GuessGame.xcodeproj \
+  -scheme GuessGame \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath ios/build \
+  CODE_SIGNING_ALLOWED=NO build
+xcrun simctl boot "iPhone 15"   # any available simulator; skip if already booted
+open -a Simulator
+xcrun simctl install booted ios/build/Build/Products/Debug-iphonesimulator/GuessGame.app
+xcrun simctl launch booted com.nicomua.guessgame
+```
+
+Build for a device (unsigned):
+
+```bash
 xcodebuild -project ios/GuessGame.xcodeproj \
   -scheme GuessGame \
   -destination 'generic/platform=iOS' \
   CODE_SIGNING_ALLOWED=NO build
 ```
+
+To run on a physical iPhone, open `ios/GuessGame.xcodeproj` in Xcode, pick your team under Signing & Capabilities, and run. The project disables signing by default, so enable it there.
+
+Re-run `xcodegen generate` after editing `ios/project.yml`; the generated `.xcodeproj` is derived from it.
 
 Linux can run the mobile tests and cross-check the iOS device target, but cannot package or run the app:
 
