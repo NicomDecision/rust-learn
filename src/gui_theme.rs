@@ -1,49 +1,75 @@
+use crate::game::Proximity;
+
 #[derive(Clone, Copy)]
 pub struct GuiPalette {
   pub background: u32,
-  pub foreground: u32,
   pub surface: u32,
+  pub surface_elevated: u32,
+  pub foreground: u32,
   pub muted: u32,
   pub accent: u32,
-  pub border: u32,
+  pub cold: u32,
+  pub warm: u32,
+  pub hot: u32,
+  pub win: u32,
 }
 
 impl GuiPalette {
   pub fn new(dark: bool) -> Self {
     if dark {
+      // Deep Abyss
       Self {
-        background: 0x181a20,
-        foreground: 0xffffff,
-        surface: 0x222431,
-        muted: 0xb8c0cc,
-        accent: 0xa78bfa,
-        border: 0x454052,
+        background: 0x060B14,
+        surface: 0x0C1526,
+        surface_elevated: 0x121F38,
+        foreground: 0xE6F4FF,
+        muted: 0x7A98B8,
+        accent: 0x00E5FF,
+        cold: 0x38BDF8,
+        warm: 0xFFB300,
+        hot: 0xFF2A6D,
+        win: 0x00F59B,
       }
     } else {
+      // Arctic Sonar
       Self {
-        background: 0xf5f7fb,
-        foreground: 0x172033,
-        surface: 0xffffff,
-        muted: 0x596579,
-        accent: 0x6d5bd0,
-        border: 0xd8d2ed,
+        background: 0xEEF5FC,
+        surface: 0xFFFFFF,
+        surface_elevated: 0xF4F9FF,
+        foreground: 0x0D1F33,
+        muted: 0x526D8A,
+        accent: 0x0066CC,
+        cold: 0x0284C7,
+        warm: 0xD97706,
+        hot: 0xDC2626,
+        win: 0x059669,
       }
+    }
+  }
+
+  pub fn proximity_color(self, proximity: Proximity) -> u32 {
+    match proximity {
+      Proximity::Ready => self.accent,
+      Proximity::Cold => self.cold,
+      Proximity::Warm => self.warm,
+      Proximity::Hot => self.hot,
+      Proximity::Win => self.win,
     }
   }
 }
 
-pub const PRIMARY: u32 = 0x365d9d;
-pub const LIGHT_TITLE_COLORS: [u32; 4] = [0x6d28d9, 0x1d4ed8, 0x0f766e, 0xbe185d];
+pub const fn with_alpha(hex: u32, alpha: u8) -> u32 {
+  (hex << 8) | (alpha as u32)
+}
 
-pub fn title_wave_color(dark: bool, wave: i16) -> u32 {
-  let brightness = if wave < 12 {
-    70 + wave * 15
-  } else {
-    250 - (wave - 12) * 15
-  } as u8;
-  if dark {
-    ((brightness as u32) << 16) | ((brightness as u32) << 8) | 0xff
-  } else {
-    LIGHT_TITLE_COLORS[(wave as usize / 6) % LIGHT_TITLE_COLORS.len()]
-  }
+pub const fn border_subtle(accent: u32) -> u32 {
+  with_alpha(accent, 0x2E) // ~0.18
+}
+
+pub const fn border_strong(accent: u32) -> u32 {
+  with_alpha(accent, 0x6B) // ~0.42
+}
+
+pub const fn accent_soft(accent: u32) -> u32 {
+  with_alpha(accent, 0x22) // ~0.13
 }

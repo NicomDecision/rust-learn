@@ -8,3 +8,4 @@ android/.gradle/
 /ios/GuessGame.xcodeproj/
 /ios/build/
 .DS_Store
+design-ref/thermal-sonar/

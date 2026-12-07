@@ -1,16 +1,12 @@
-use crate::game::{GameState, GuessResult, Level, MODES};
-use crate::gui_theme;
+use crate::game::{GameState, GuessDirection, GuessResult, Level, MODES, Proximity};
+use crate::gui_theme::{GuiPalette, accent_soft, border_strong, border_subtle, with_alpha};
 use gpui::{
-  Context, FontWeight, HighlightStyle, Render, StyledText, Window, div, prelude::*, px, rgb,
+  BorderStyle, Bounds, Context, Edges, FontWeight, Hsla, PathBuilder, Render, Window, canvas, div,
+  fill, point, prelude::*, px, quad, rgb, rgba, size,
 };
-use gpui_kit::component::{
-  Icon,
-  theme::{Theme, ThemeMode},
-};
+use gpui_kit::component::theme::{Theme, ThemeMode};
 
-const TITLE_ART: &str = include_str!("../../src/splash_title.txt");
-const SUN_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>"#;
-const MOON_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg>"#;
+const MONO_FONT: &str = "DejaVu Sans Mono";
 const COIN_ROTATION_FRAMES: u16 = 120;
 const COIN_PIXELS: [&str; 7] = [
   "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
@@ -27,13 +23,15 @@ fn coin_width_scale(frame: u16) -> f32 {
 
 enum Screen {
   Difficulty,
-  Playing { state: GameState, message: String },
-  Won { attempts: usize },
+  Playing {
+    level: Level,
+    state: GameState,
+    message: String,
+  },
 }
 
 pub struct MobileGuessGame {
   screen: Screen,
-  title_art: String,
   tick: u64,
   celebration: Option<CoinCelebration>,
   theme_override: bool,
@@ -57,7 +55,6 @@ impl MobileGuessGame {
 
     let this = Self {
       screen: Screen::Difficulty,
-      title_art: TITLE_ART.replace('█', "#"),
       tick: 0,
       celebration: None,
       theme_override: false,
@@ -81,32 +78,974 @@ impl MobileGuessGame {
   }
 
   fn start_game(&mut self, level: Level, cx: &mut Context<Self>) {
+    let state = GameState::new(level);
+    let message = match level {
+      Level::Easy => "Pick one of the 10 numbers below.".to_string(),
+      Level::Medium => "One of these 10 random numbers in 1–50 is the target.".to_string(),
+      Level::Hard => "One of these 20 random numbers in 1–100 is the target.".to_string(),
+    };
     self.screen = Screen::Playing {
-      state: GameState::new(level),
-      message: "Guess a number!".into(),
+      level,
+      state,
+      message,
     };
     self.celebration = None;
     cx.notify();
   }
 
-  fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
-    let mut won = None;
+  fn show_menu(&mut self, cx: &mut Context<Self>) {
+    self.screen = Screen::Difficulty;
     self.celebration = None;
-    if let Screen::Playing { state, message } = &mut self.screen {
+    cx.notify();
+  }
+
+  fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
+    self.celebration = None;
+    if let Screen::Playing { state, message, .. } = &mut self.screen {
+      if state.won() {
+        return;
+      }
+      if state.max <= 10 && state.guesses.contains(&number) {
+        return;
+      }
       match state.guess(number) {
         GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
-        GuessResult::TooHigh => *message = "Too high!".into(),
-        GuessResult::TooLow => *message = "Too low!".into(),
-        GuessResult::Won { attempts } => won = Some(attempts),
-      }
-    }
-    if let Some(attempts) = won {
-      self.screen = Screen::Won { attempts };
-      if !cx.reduce_motion() {
-        self.celebration = Some(CoinCelebration { frame: 0 });
+        GuessResult::Won { .. } => {
+          *message = format!("Target locked! Frequency {number} confirmed.");
+        }
+        GuessResult::TooLow | GuessResult::TooHigh => {
+          let dir = if number < state.secret {
+            "TOO LOW ▲"
+          } else {
+            "TOO HIGH ▼"
+          };
+          let suffix = match state.proximity() {
+            Proximity::Hot => "Scorching close!",
+            Proximity::Warm => "Warm echo detected.",
+            _ => "Distant signal.",
+          };
+          *message = format!("{number} is {dir} — {suffix}");
+        }
       }
     }
     cx.notify();
+  }
+
+  fn render_header(&self, palette: GuiPalette, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    let in_game = matches!(self.screen, Screen::Playing { .. });
+    let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+    if in_game {
+      actions = actions.child(
+        div()
+          .id("menu-btn")
+          .px(px(9.0))
+          .py(px(4.0))
+          .rounded_full()
+          .border_1()
+          .border_color(rgba(border_strong(palette.accent)))
+          .text_color(rgb(palette.foreground))
+          .text_xs()
+          .font_weight(FontWeight::SEMIBOLD)
+          .whitespace_nowrap()
+          .cursor_pointer()
+          .child("Difficulty")
+          .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
+      );
+    }
+
+    actions = actions.child(
+      div()
+        .id("theme-toggle")
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(border_strong(palette.accent)))
+        .text_color(rgb(palette.foreground))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(if dark {
+          "☀ Arctic Sonar"
+        } else {
+          "☾ Deep Abyss"
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+          let mode = if Theme::global(cx).is_dark() {
+            ThemeMode::Light
+          } else {
+            ThemeMode::Dark
+          };
+          this.theme_override = true;
+          Theme::change(mode, None, cx);
+          cx.notify();
+        })),
+    );
+
+    div()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_between()
+      .gap(px(6.0))
+      .px(px(12.0))
+      .py(px(10.0))
+      .bg(rgb(palette.surface_elevated))
+      .border_b_1()
+      .border_color(rgba(border_subtle(palette.accent)))
+      .child(
+        div()
+          .flex()
+          .items_center()
+          .gap(px(7.0))
+          .child(
+            div()
+              .w(px(8.0))
+              .h(px(8.0))
+              .rounded_full()
+              .flex_shrink_0()
+              .bg(rgb(palette.accent)),
+          )
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .font_weight(FontWeight::EXTRA_BOLD)
+              .text_xs()
+              .text_color(rgb(palette.foreground))
+              .whitespace_nowrap()
+              .child("THERMAL SONAR"),
+          ),
+      )
+      .child(actions)
+  }
+
+  fn render_menu(&self, palette: GuiPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let sweep_angle = (self.tick as f32 * 0.025) % std::f32::consts::TAU;
+    let stroke_color: Hsla = rgba(with_alpha(palette.accent, 0x38)).into();
+    let sweep_color: Hsla = rgba(with_alpha(palette.accent, 0x24)).into();
+
+    let radar_bg = canvas(
+      |_, _, _| {},
+      move |bounds, _, window, _| {
+        let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+        let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+        let max_r = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.46;
+        if max_r <= 0.0 {
+          return;
+        }
+
+        for scale in [0.35_f32, 0.68, 1.0] {
+          paint_circle_stroke(window, cx, cy, max_r * scale, 1.0, stroke_color);
+        }
+
+        let mut cross = PathBuilder::stroke(px(1.0));
+        cross.move_to(point(bounds.origin.x, px(cy)));
+        cross.line_to(point(bounds.origin.x + bounds.size.width, px(cy)));
+        cross.move_to(point(px(cx), bounds.origin.y));
+        cross.line_to(point(px(cx), bounds.origin.y + bounds.size.height));
+        if let Ok(path) = cross.build() {
+          window.paint_path(path, stroke_color);
+        }
+
+        let mut sweep = PathBuilder::fill();
+        sweep.move_to(point(px(cx), px(cy)));
+        let steps = 18;
+        for i in 0..=steps {
+          let a = sweep_angle + (i as f32 / steps as f32) * 0.65;
+          sweep.line_to(point(px(cx + max_r * a.cos()), px(cy + max_r * a.sin())));
+        }
+        sweep.close();
+        if let Ok(path) = sweep.build() {
+          window.paint_path(path, sweep_color);
+        }
+      },
+    )
+    .size_full()
+    .absolute()
+    .top_0()
+    .left_0();
+
+    let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
+    for (index, mode) in MODES.iter().enumerate() {
+      let (badge, desc) = difficulty_meta(mode.level);
+      let level = mode.level;
+
+      cards = cards.child(
+        div()
+          .id(("mode", index))
+          .w_full()
+          .px(px(16.0))
+          .py(px(13.0))
+          .rounded(px(16.0))
+          .border_1()
+          .border_color(rgba(border_strong(palette.accent)))
+          .bg(rgb(palette.surface_elevated))
+          .cursor_pointer()
+          .flex()
+          .flex_col()
+          .gap(px(4.0))
+          .child(
+            div()
+              .flex()
+              .items_center()
+              .justify_between()
+              .child(
+                div()
+                  .text_base()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(palette.foreground))
+                  .child(mode.name),
+              )
+              .child(
+                div()
+                  .px(px(9.0))
+                  .py(px(2.0))
+                  .rounded_full()
+                  .bg(rgba(accent_soft(palette.accent)))
+                  .font_family(MONO_FONT)
+                  .font_weight(FontWeight::BOLD)
+                  .text_xs()
+                  .text_color(rgb(palette.accent))
+                  .child(badge),
+              ),
+          )
+          .child(
+            div()
+              .text_xs()
+              .text_color(rgb(palette.muted))
+              .child(desc),
+          )
+          .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
+      );
+    }
+
+    div()
+      .relative()
+      .flex_1()
+      .w_full()
+      .overflow_hidden()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(16.0))
+      .py(px(20.0))
+      .child(radar_bg)
+      .child(
+        div()
+          .relative()
+          .w_full()
+          .max_w(px(400.0))
+          .flex()
+          .flex_col()
+          .items_center()
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .font_weight(FontWeight::EXTRA_BOLD)
+              .text_size(px(38.0))
+              .line_height(px(38.0))
+              .text_color(rgb(palette.foreground))
+              .child("GUESS"),
+          )
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .font_weight(FontWeight::EXTRA_BOLD)
+              .text_size(px(38.0))
+              .line_height(px(38.0))
+              .text_color(rgb(palette.accent))
+              .mb(px(8.0))
+              .child("GAME"),
+          )
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_xs()
+              .text_color(rgb(palette.muted))
+              .mb(px(20.0))
+              .child("ACOUSTIC CANDIDATE LOCATOR"),
+          )
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .mb(px(12.0))
+              .child("— SELECT SECTOR DENSITY —"),
+          )
+          .child(cards),
+      )
+      .into_any_element()
+  }
+
+  fn render_playing(
+    &self,
+    palette: GuiPalette,
+    level: Level,
+    state: &GameState,
+    message: &str,
+    cx: &mut Context<Self>,
+  ) -> gpui::AnyElement {
+    let proximity = state.proximity();
+    let prox_color = palette.proximity_color(proximity);
+    let last_dir = state.last_direction();
+    let is_low_active = last_dir == Some(GuessDirection::Low);
+    let is_high_active = last_dir == Some(GuessDirection::High);
+
+    let mode_pill = div().w_full().flex().justify_center().child(
+      div()
+        .px(px(12.0))
+        .py(px(3.0))
+        .rounded_full()
+        .bg(rgba(accent_soft(palette.accent)))
+        .border_1()
+        .border_color(rgba(border_subtle(palette.accent)))
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(palette.accent))
+        .child(mode_pill_label(level)),
+    );
+
+    let dir_low = div()
+      .w(px(58.0))
+      .flex()
+      .flex_col()
+      .items_center()
+      .gap(px(4.0))
+      .opacity(if is_low_active { 1.0 } else { 0.3 })
+      .text_color(rgb(if is_low_active {
+        palette.accent
+      } else {
+        palette.muted
+      }))
+      .child(div().text_lg().font_weight(FontWeight::BOLD).child("▲"))
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_size(px(10.0))
+          .font_weight(FontWeight::BOLD)
+          .whitespace_nowrap()
+          .child("TOO LOW"),
+      );
+
+    let dir_high = div()
+      .w(px(58.0))
+      .flex()
+      .flex_col()
+      .items_center()
+      .gap(px(4.0))
+      .opacity(if is_high_active { 1.0 } else { 0.3 })
+      .text_color(rgb(if is_high_active {
+        palette.accent
+      } else {
+        palette.muted
+      }))
+      .child(div().text_lg().font_weight(FontWeight::BOLD).child("▼"))
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_size(px(10.0))
+          .font_weight(FontWeight::BOLD)
+          .whitespace_nowrap()
+          .child("TOO HIGH"),
+      );
+
+    let pulse_ring = div()
+      .w(px(206.0))
+      .h(px(206.0))
+      .rounded_full()
+      .border_3()
+      .border_color(rgb(prox_color))
+      .bg(rgb(palette.surface_elevated))
+      .flex()
+      .flex_col()
+      .items_center()
+      .justify_center()
+      .relative()
+      .child(
+        div()
+          .absolute()
+          .top(px(7.0))
+          .right(px(7.0))
+          .bottom(px(7.0))
+          .left(px(7.0))
+          .rounded_full()
+          .border_1()
+          .border_color(rgba(border_strong(palette.accent))),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_size(px(10.0))
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.muted))
+          .child("GUESSES"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_size(px(34.0))
+          .line_height(px(38.0))
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_color(rgb(palette.foreground))
+          .child(state.attempts.to_string()),
+      )
+      .child(
+        div()
+          .w_2_3()
+          .h(px(1.0))
+          .my(px(6.0))
+          .bg(rgba(border_strong(palette.accent))),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_size(px(10.0))
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.muted))
+          .child("RANGE"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_base()
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_color(rgb(palette.accent))
+          .child(format!("{} – {}", state.min_bound, state.max_bound)),
+      )
+      .child(
+        div()
+          .mt(px(6.0))
+          .px(px(9.0))
+          .py(px(2.0))
+          .rounded_full()
+          .bg(rgba(with_alpha(prox_color, 0x29)))
+          .font_family(MONO_FONT)
+          .text_size(px(10.0))
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_color(rgb(prox_color))
+          .child(proximity.label()),
+      );
+
+    let proximity_zone = div()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .gap(px(10.0))
+      .child(dir_low)
+      .child(pulse_ring)
+      .child(dir_high);
+
+    let status_banner = div()
+      .w_full()
+      .px(px(12.0))
+      .py(px(9.0))
+      .rounded(px(12.0))
+      .bg(rgb(palette.surface_elevated))
+      .border_1()
+      .border_color(rgba(border_subtle(palette.accent)))
+      .text_center()
+      .text_sm()
+      .font_weight(FontWeight::SEMIBOLD)
+      .text_color(rgb(palette.foreground))
+      .child(message.to_string());
+
+    let numberline_card = self.render_numberline(palette, state);
+    let candidates_panel = self.render_candidates_panel(palette, state, cx);
+
+    let mut page = div()
+      .relative()
+      .flex_1()
+      .w_full()
+      .child(
+        div()
+          .id("playing-scroll")
+          .size_full()
+          .overflow_y_scroll()
+          .flex()
+          .flex_col()
+          .items_center()
+          .px(px(14.0))
+          .py(px(12.0))
+          .pb(px(16.0 + bottom_inset()))
+          .child(
+            div()
+              .w_full()
+              .max_w(px(420.0))
+              .flex()
+              .flex_col()
+              .gap(px(12.0))
+              .child(mode_pill)
+              .child(proximity_zone)
+              .child(status_banner)
+              .child(numberline_card)
+              .child(candidates_panel),
+          ),
+      );
+
+    if state.won() {
+      page = page.child(self.render_win_modal(palette, level, state, cx));
+    }
+
+    page.into_any_element()
+  }
+
+  fn render_numberline(&self, palette: GuiPalette, state: &GameState) -> gpui::AnyElement {
+    let min_b = state.min_bound;
+    let max_b = state.max_bound;
+    let max_val = state.max;
+    let denom = f32::from(max_val.saturating_sub(1).max(1));
+    let left_frac = f32::from(min_b.saturating_sub(1)) / denom;
+    let right_frac = f32::from(max_b.saturating_sub(1)) / denom;
+
+    let dots: Vec<(f32, u32, bool)> = state
+      .guesses
+      .iter()
+      .rev()
+      .map(|&g| {
+        let pos = f32::from(g.saturating_sub(1)) / denom;
+        let dir = state.direction_of(g);
+        let color = match dir {
+          GuessDirection::Low => palette.cold,
+          GuessDirection::High => palette.warm,
+          GuessDirection::Win => palette.win,
+        };
+        (pos, color, dir == GuessDirection::Win)
+      })
+      .collect();
+
+    let track_bg: Hsla = rgba(with_alpha(palette.muted, 0x2E)).into();
+    let win_fill: Hsla = rgba(accent_soft(palette.accent)).into();
+    let win_border: Hsla = rgb(palette.accent).into();
+    let surface_ring: Hsla = rgb(palette.surface).into();
+
+    let track = canvas(
+      |_, _, _| {},
+      move |bounds, _, window, _| {
+        let h = bounds.size.height;
+        let r = h * 0.5;
+        window.paint_quad(fill(bounds, track_bg).corner_radii(r));
+
+        let ox = f32::from(bounds.origin.x);
+        let oy = f32::from(bounds.origin.y);
+        let bw = f32::from(bounds.size.width);
+        let bh = f32::from(h);
+
+        let x0 = ox + left_frac * bw;
+        let x1 = ox + right_frac * bw;
+        let active_w = (x1 - x0).max(bw * 0.02).min(bw);
+        let active_bounds = Bounds {
+          origin: point(px(x0), bounds.origin.y),
+          size: size(px(active_w), h),
+        };
+        window.paint_quad(quad(
+          active_bounds,
+          r,
+          win_fill,
+          Edges::all(px(1.0)),
+          win_border,
+          BorderStyle::Solid,
+        ));
+
+        let cy = oy + bh * 0.5;
+        for &(pos, color_hex, is_win) in &dots {
+          let cx = ox + pos * bw;
+          let d = if is_win { 13.0 } else { 10.0 };
+          let dot_bounds = Bounds {
+            origin: point(px(cx - d * 0.5), px(cy - d * 0.5)),
+            size: size(px(d), px(d)),
+          };
+          window.paint_quad(quad(
+            dot_bounds,
+            px(d * 0.5),
+            rgb(color_hex),
+            Edges::all(px(2.0)),
+            surface_ring,
+            BorderStyle::Solid,
+          ));
+        }
+      },
+    )
+    .w_full()
+    .h(px(11.0));
+
+    let mut chips = div()
+      .w_full()
+      .min_h(px(24.0))
+      .flex()
+      .flex_wrap()
+      .items_center()
+      .gap(px(6.0));
+    if state.guesses.is_empty() {
+      chips = chips.child(
+        div()
+          .text_xs()
+          .text_color(rgb(palette.muted))
+          .child("Your picks land here"),
+      );
+    } else {
+      for &g in state.guesses.iter().rev() {
+        let dir = state.direction_of(g);
+        let (arrow, color, is_win) = match dir {
+          GuessDirection::Low => ("▲", palette.cold, false),
+          GuessDirection::High => ("▼", palette.warm, false),
+          GuessDirection::Win => ("★", palette.win, true),
+        };
+        chips = chips.child(
+          div()
+            .px(px(8.0))
+            .py(px(2.0))
+            .rounded_full()
+            .border_1()
+            .border_color(if is_win {
+              rgb(palette.win).into()
+            } else {
+              rgba(border_strong(palette.accent))
+            })
+            .bg(rgb(palette.surface))
+            .font_family(MONO_FONT)
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(color))
+            .child(format!("{g} {arrow}")),
+        );
+      }
+    }
+
+    div()
+      .w_full()
+      .rounded(px(16.0))
+      .bg(rgb(palette.surface_elevated))
+      .border_1()
+      .border_color(rgba(border_subtle(palette.accent)))
+      .px(px(14.0))
+      .py(px(12.0))
+      .flex()
+      .flex_col()
+      .gap(px(9.0))
+      .child(
+        div()
+          .w_full()
+          .flex()
+          .items_center()
+          .justify_between()
+          .font_family(MONO_FONT)
+          .text_xs()
+          .child(
+            div()
+              .flex()
+              .items_center()
+              .gap(px(4.0))
+              .child(div().text_color(rgb(palette.muted)).child("ACTIVE RANGE:"))
+              .child(
+                div()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(palette.accent))
+                  .child(format!("{min_b} – {max_b}")),
+              ),
+          )
+          .child(
+            div()
+              .text_color(rgb(palette.muted))
+              .child(format!("{}% NARROWED", state.narrowed_pct())),
+          ),
+      )
+      .child(
+        div()
+          .w_full()
+          .flex()
+          .flex_col()
+          .gap(px(5.0))
+          .child(track)
+          .child(
+            div()
+              .w_full()
+              .flex()
+              .justify_between()
+              .font_family(MONO_FONT)
+              .text_size(px(11.0))
+              .text_color(rgb(palette.muted))
+              .child("1")
+              .child(max_val.div_ceil(2).to_string())
+              .child(max_val.to_string()),
+          ),
+      )
+      .child(chips)
+      .into_any_element()
+  }
+
+  fn render_candidates_panel(
+    &self,
+    palette: GuiPalette,
+    state: &GameState,
+    cx: &mut Context<Self>,
+  ) -> gpui::AnyElement {
+    let buttons = state.current_buttons();
+    let label = if state.max <= 10 {
+      "OPTIONS (1 – 10)".to_string()
+    } else {
+      format!("{} RANDOM OPTIONS IN 1 – {}", buttons.len(), state.max)
+    };
+
+    let won = state.won();
+    let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
+    for number in buttons {
+      let is_winner = won && number == state.secret;
+      let disabled = won || (state.max <= 10 && state.guesses.contains(&number));
+      let btn = div()
+        .id(("guess", usize::from(number)))
+        .h(px(46.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(if is_winner {
+          rgb(palette.win).into()
+        } else {
+          rgba(border_strong(palette.accent))
+        })
+        .bg(if is_winner {
+          rgba(with_alpha(palette.win, 0x2E))
+        } else {
+          rgb(palette.surface).into()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(MONO_FONT)
+        .text_base()
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_color(rgb(if is_winner {
+          palette.win
+        } else {
+          palette.foreground
+        }))
+        .child(number.to_string());
+
+      let btn = if is_winner {
+        btn
+      } else if disabled {
+        btn.opacity(0.22).line_through()
+      } else {
+        btn
+          .cursor_pointer()
+          .active(|s| s.bg(rgba(accent_soft(palette.accent))))
+          .on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
+      };
+      grid = grid.child(btn);
+    }
+
+    div()
+      .w_full()
+      .rounded(px(18.0))
+      .bg(rgb(palette.surface_elevated))
+      .border_1()
+      .border_color(rgba(border_subtle(palette.accent)))
+      .p(px(12.0))
+      .flex()
+      .flex_col()
+      .gap(px(10.0))
+      .child(
+        div()
+          .w_full()
+          .text_center()
+          .font_family(MONO_FONT)
+          .text_xs()
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.muted))
+          .child(label),
+      )
+      .child(grid)
+      .into_any_element()
+  }
+
+  fn render_win_modal(
+    &self,
+    palette: GuiPalette,
+    level: Level,
+    state: &GameState,
+    cx: &mut Context<Self>,
+  ) -> gpui::AnyElement {
+    let unit = if state.attempts == 1 {
+      "guess"
+    } else {
+      "guesses"
+    };
+    let angle = (self.tick as f32 * 0.03) % std::f32::consts::TAU;
+    let win_hex = palette.win;
+
+    let lock_reticle = canvas(
+      |_, _, _| {},
+      move |bounds, _, window, _| {
+        let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+        let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+        let r = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5 - 3.0;
+        if r <= 0.0 {
+          return;
+        }
+
+        let halo_bounds = Bounds {
+          origin: point(px(cx - r), px(cy - r)),
+          size: size(px(r * 2.0), px(r * 2.0)),
+        };
+        window.paint_quad(
+          fill(halo_bounds, rgba(with_alpha(win_hex, 0x16))).corner_radii(px(r)),
+        );
+
+        paint_circle_stroke(
+          window,
+          cx,
+          cy,
+          r,
+          1.0,
+          rgba(with_alpha(win_hex, 0x45)).into(),
+        );
+
+        let mut arc = PathBuilder::stroke(px(2.0));
+        let steps = 16;
+        for i in 0..=steps {
+          let a = angle + (i as f32 / steps as f32) * 1.3;
+          let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+          if i == 0 {
+            arc.move_to(p);
+          } else {
+            arc.line_to(p);
+          }
+        }
+        if let Ok(path) = arc.build() {
+          window.paint_path(path, rgb(win_hex));
+        }
+
+        let tick_color: Hsla = rgba(with_alpha(win_hex, 0x70)).into();
+        let mut ticks = PathBuilder::stroke(px(1.2));
+        for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+          ticks.move_to(point(px(cx + dx * (r - 5.0)), px(cy + dy * (r - 5.0))));
+          ticks.line_to(point(px(cx + dx * (r + 3.0)), px(cy + dy * (r + 3.0))));
+        }
+        if let Ok(path) = ticks.build() {
+          window.paint_path(path, tick_color);
+        }
+      },
+    )
+    .size_full()
+    .absolute()
+    .top_0()
+    .left_0();
+
+    div()
+      .id("win-modal-overlay")
+      .absolute()
+      .top_0()
+      .right_0()
+      .bottom_0()
+      .left_0()
+      .bg(rgba(with_alpha(palette.background, 0xCC)))
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(18.0))
+      .child(
+        div()
+          .relative()
+          .w_full()
+          .max_w(px(340.0))
+          .rounded(px(20.0))
+          .bg(rgb(palette.surface))
+          .border_1()
+          .border_color(rgba(with_alpha(palette.win, 0x88)))
+          .p(px(22.0))
+          .flex()
+          .flex_col()
+          .items_center()
+          .gap(px(12.0))
+          .child(
+            div()
+              .px(px(12.0))
+              .py(px(4.0))
+              .rounded_full()
+              .bg(rgba(with_alpha(palette.win, 0x1E)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::EXTRA_BOLD)
+              .text_color(rgb(palette.win))
+              .child("SIGNAL LOCKED"),
+          )
+          .child(
+            div()
+              .relative()
+              .w(px(92.0))
+              .h(px(92.0))
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(lock_reticle)
+              .child(
+                div()
+                  .relative()
+                  .font_family(MONO_FONT)
+                  .text_size(px(38.0))
+                  .line_height(px(40.0))
+                  .font_weight(FontWeight::EXTRA_BOLD)
+                  .text_color(rgb(palette.win))
+                  .child(state.secret.to_string()),
+              ),
+          )
+          .child(
+            div()
+              .text_sm()
+              .text_color(rgb(palette.muted))
+              .mb(px(4.0))
+              .child(format!("Target acquired in {} {unit}.", state.attempts)),
+          )
+          .child(
+            div()
+              .w_full()
+              .grid()
+              .grid_cols(2)
+              .gap(px(10.0))
+              .child(
+                div()
+                  .id("replay")
+                  .h(px(44.0))
+                  .px(px(10.0))
+                  .rounded(px(12.0))
+                  .bg(rgb(palette.win))
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(rgb(0x031F14))
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .whitespace_nowrap()
+                  .cursor_pointer()
+                  .child("New Scan")
+                  .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
+              )
+              .child(
+                div()
+                  .id("win-menu")
+                  .h(px(44.0))
+                  .px(px(10.0))
+                  .rounded(px(12.0))
+                  .border_1()
+                  .border_color(rgba(border_strong(palette.accent)))
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(rgb(palette.foreground))
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .whitespace_nowrap()
+                  .cursor_pointer()
+                  .child("Change Difficulty")
+                  .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
+              ),
+          ),
+      )
+      .into_any_element()
   }
 
   fn coin_overlay(frame: u16, dark: bool) -> impl IntoElement {
@@ -187,7 +1126,7 @@ impl MobileGuessGame {
           .left(px(0.0))
           .w_full()
           .h_full()
-          .bg(rgb(if dark { 0x090a10 } else { 0x252044 }))
+          .bg(rgb(if dark { 0x060B14 } else { 0x0D1F33 }))
           .opacity(0.78 * fade),
       )
       .child(effect.child(coin))
@@ -213,9 +1152,24 @@ fn status_bar_inset() -> f32 {
   }
 }
 
+fn bottom_inset() -> f32 {
+  #[cfg(target_os = "ios")]
+  {
+    gpui_mobile::safe_area_insets().2
+  }
+  #[cfg(not(target_os = "ios"))]
+  {
+    0.0
+  }
+}
+
 impl Render for MobileGuessGame {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    if matches!(self.screen, Screen::Difficulty) && !cx.reduce_motion() {
+    let animate = match &self.screen {
+      Screen::Difficulty => true,
+      Screen::Playing { state, .. } => state.won(),
+    };
+    if animate && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {
         this.tick = this.tick.wrapping_add(1);
         cx.notify();
@@ -237,7 +1191,7 @@ impl Render for MobileGuessGame {
     }
 
     let dark = Theme::global(cx).is_dark();
-    let palette = gui_theme::GuiPalette::new(dark);
+    let palette = GuiPalette::new(dark);
     #[cfg(target_os = "android")]
     gpui_mobile::set_system_chrome(&gpui_mobile::SystemChromeStyle {
       status_bar_color: Some(palette.background),
@@ -249,321 +1203,78 @@ impl Render for MobileGuessGame {
       navigation_bar_color: None,
     });
 
-    let content = match &self.screen {
-      Screen::Difficulty => {
-        let mut column = 0;
-        let title_highlights = self.title_art.char_indices().filter_map(|(start, ch)| {
-          if ch == '\n' {
-            column = 0;
-            return None;
-          }
-          let current_column = column;
-          column += 1;
-          if ch.is_whitespace() {
-            return None;
-          }
-          let wave = ((current_column as u64 + self.tick / 5) % 24) as i16;
-          let color = gui_theme::title_wave_color(dark, wave);
-          Some((
-            start..start + ch.len_utf8(),
-            HighlightStyle {
-              color: Some(rgb(color).into()),
-              font_weight: Some(FontWeight::BLACK),
-              ..Default::default()
-            },
-          ))
-        });
-
-        let mut modes = div().flex().flex_col().items_center().gap_3();
-        for (index, mode) in MODES.iter().enumerate() {
-          let level = mode.level;
-          let button = div()
-            .id(("mode", index))
-            .w(px(220.0))
-            .h(px(52.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .bg(rgb(gui_theme::PRIMARY))
-            .text_color(rgb(0xffffff))
-            .cursor_pointer()
-            .child(format!("{}", mode.name))
-            .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx)));
-          modes = modes.child(button);
-        }
-        div()
-          .flex()
-          .flex_col()
-          .items_center()
-          .gap_6()
-          .child(
-            div()
-              .text_size(px(7.0))
-              .font_family("DejaVu Sans Mono")
-              .font_weight(FontWeight::EXTRA_BOLD)
-              .text_color(rgb(if dark { 0xff4d4d } else { 0x124bb5 }))
-              .child(StyledText::new(&self.title_art).with_highlights(title_highlights)),
-          )
-          .child(
-            div()
-              .text_lg()
-              .font_weight(FontWeight::BOLD)
-              .text_color(rgb(0xff3030))
-              .child("-= DIFFICULTY =-"),
-          )
-          .child(modes)
-      }
-      Screen::Playing { state, message } => {
-        let accent = palette.accent;
-        let panel = palette.surface;
-        let muted = palette.muted;
-        let mut guessed_numbers = div()
-          .id("guesses")
-          .h(px(80.0))
-          .overflow_y_scroll()
-          .flex()
-          .flex_wrap()
-          .gap_2();
-        for number in &state.guesses {
-          guessed_numbers = guessed_numbers.child(
-            div()
-              .w(px(40.0))
-              .h(px(36.0))
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded_md()
-              .border_1()
-              .border_color(rgb(palette.border))
-              .bg(rgb(if dark { 0x303142 } else { 0xf3f1fa }))
-              .text_color(rgb(palette.accent))
-              .font_weight(FontWeight::BOLD)
-              .child(number.to_string()),
-          );
-        }
-        if state.guesses.is_empty() {
-          guessed_numbers = guessed_numbers.child(
-            div()
-              .text_sm()
-              .text_color(rgb(muted))
-              .child("Your picks land here"),
-          );
-        }
-
-        let remaining = div()
-          .flex()
-          .items_center()
-          .justify_between()
-          .px(px(8.0))
-          .py(px(4.0))
-          .child(
-            div()
-              .flex()
-              .flex_col()
-              .gap_1()
-              .child(
-                div()
-                  .text_sm()
-                  .font_weight(FontWeight::BOLD)
-                  .text_color(rgb(accent))
-                  .child("ATTEMPTS"),
-              )
-              .child(
-                div()
-                  .text_size(px(48.0))
-                  .font_weight(FontWeight::BLACK)
-                  .text_color(rgb(palette.foreground))
-                  .child(state.attempts.to_string()),
-              ),
-          );
-        let game_panel = div()
-          .w_full()
-          .flex()
-          .flex_col()
-          .gap_2()
-          .p(px(12.0))
-          .rounded_md()
-          .border_1()
-          .border_color(rgb(palette.border))
-          .bg(rgb(panel))
-          .child(remaining)
-          .child(
-            div()
-              .text_sm()
-              .font_weight(FontWeight::MEDIUM)
-              .text_color(rgb(if message.starts_with("Too") {
-                if dark { 0xfca5a5 } else { 0xb91c1c }
-              } else {
-                muted
-              }))
-              .child(message.clone()),
-          )
-          .child(
-            div()
-              .text_sm()
-              .font_weight(FontWeight::BOLD)
-              .text_color(rgb(muted))
-              .child(format!("RANGE {}-{}", state.min, state.max)),
-          )
-          .child(
-            div()
-              .text_sm()
-              .font_weight(FontWeight::BOLD)
-              .text_color(rgb(muted))
-              .child("GUESSED NUMBERS"),
-          )
-          .child(guessed_numbers);
-
-        let mut grid = div().flex().flex_wrap().justify_center().gap_2();
-        for number in state.current_buttons() {
-          let guessed = state.guesses.contains(&number);
-          let button = div()
-            .id(("guess", usize::from(number)))
-            .w(px(62.0))
-            .h(px(52.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(if guessed {
-              palette.muted
-            } else {
-              palette.accent
-            }))
-            .bg(rgb(if guessed {
-              palette.background
-            } else {
-              palette.surface
-            }))
-            .text_color(rgb(if guessed {
-              palette.muted
-            } else {
-              palette.foreground
-            }))
-            .text_size(px(26.0))
-            .font_weight(FontWeight::BLACK)
-            .child(number.to_string());
-          let button = if guessed {
-            button
-          } else {
-            button
-              .cursor_pointer()
-              .active(|style| style.bg(rgb(palette.accent)))
-              .on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
-          };
-          grid = grid.child(button);
-        }
-
-        div()
-          .w_full()
-          .max_w(px(420.0))
-          .h_full()
-          .flex()
-          .flex_col()
-          .items_center()
-          .justify_center()
-          .gap_6()
-          .px(px(12.0))
-          .py(px(8.0))
-          .child(game_panel)
-          .child(grid)
-      }
-      Screen::Won { attempts } => {
-        let replay = div()
-          .id("replay")
-          .w(px(220.0))
-          .h(px(52.0))
-          .flex()
-          .items_center()
-          .justify_center()
-          .rounded_md()
-          .bg(rgb(gui_theme::PRIMARY))
-          .text_color(rgb(0xffffff))
-          .cursor_pointer()
-          .child("Play again")
-          .on_click(cx.listener(|this, _, _, cx| {
-            this.screen = Screen::Difficulty;
-            cx.notify();
-          }));
-        div()
-          .flex()
-          .flex_col()
-          .items_center()
-          .gap_5()
-          .child(div().text_3xl().child("You win!"))
-          .child(div().text_lg().child(format!("{attempts} attempts")))
-          .child(replay)
-      }
+    let body = match &self.screen {
+      Screen::Difficulty => self.render_menu(palette, cx),
+      Screen::Playing {
+        level,
+        state,
+        message,
+      } => self.render_playing(palette, *level, state, message, cx),
     };
-
-    let theme_button = div()
-      .id("theme-toggle")
-      .w(px(44.0))
-      .h(px(44.0))
-      .flex()
-      .items_center()
-      .justify_center()
-      .rounded_md()
-      .bg(rgb(if dark { 0x30343b } else { 0xe2e8f0 }))
-      .text_color(rgb(if dark { 0xffc857 } else { 0x315ea8 }))
-      .cursor_pointer()
-      .child(
-        Icon::default()
-          .data(if dark { SUN_ICON } else { MOON_ICON })
-          .text_color(rgb(if dark { 0xffc857 } else { 0x315ea8 }))
-          .w(px(24.0))
-          .h(px(24.0)),
-      )
-      .on_click(cx.listener(|this, _, _, cx| {
-        let mode = if Theme::global(cx).is_dark() {
-          ThemeMode::Light
-        } else {
-          ThemeMode::Dark
-        };
-        this.theme_override = true;
-        Theme::change(mode, None, cx);
-        cx.notify();
-      }));
-
-    let header_height = 80.0 + status_bar_inset();
-    let content_area = div()
-      .absolute()
-      .top(px(header_height))
-      .right(px(0.0))
-      .bottom(px(0.0))
-      .left(px(0.0))
-      .flex()
-      .flex_col()
-      .items_center()
-      .justify_center()
-      .gap_6()
-      .child(content);
-
-    let header = div()
-      .absolute()
-      .top(px(0.0))
-      .right(px(0.0))
-      .left(px(0.0))
-      .h(px(header_height))
-      .flex()
-      .items_end()
-      .justify_end()
-      .p(px(8.0))
-      .child(theme_button);
 
     let mut app = div()
       .relative()
       .size_full()
+      .flex()
+      .flex_col()
       .bg(rgb(palette.background))
       .text_color(rgb(palette.foreground))
-      .child(header)
-      .child(content_area);
+      .child(
+        div()
+          .w_full()
+          .h(px(status_bar_inset()))
+          .bg(rgb(palette.surface_elevated))
+          .flex_shrink_0(),
+      )
+      .child(self.render_header(palette, dark, cx))
+      .child(body);
+
     if let Some(celebration) = &self.celebration {
       app = app.child(Self::coin_overlay(celebration.frame, dark));
     }
     app
+  }
+}
+
+fn difficulty_meta(level: Level) -> (&'static str, &'static str) {
+  match level {
+    Level::Easy => (
+      "1 – 10 · 10 Options",
+      "Numbers 1–10 · Used buttons block after each guess",
+    ),
+    Level::Medium => (
+      "1 – 50 · 10 Random",
+      "10 fresh random options every guess · 1 target",
+    ),
+    Level::Hard => (
+      "1 – 100 · 20 Random",
+      "20 fresh random options every guess · 1 target",
+    ),
+  }
+}
+
+fn mode_pill_label(level: Level) -> &'static str {
+  match level {
+    Level::Easy => "EASY · 1–10",
+    Level::Medium => "MEDIUM · 1–50",
+    Level::Hard => "HARD · 1–100",
+  }
+}
+
+fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
+  let mut builder = PathBuilder::stroke(px(width));
+  let steps = 48;
+  for i in 0..=steps {
+    let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+    let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+    if i == 0 {
+      builder.move_to(p);
+    } else {
+      builder.line_to(p);
+    }
+  }
+  if let Ok(path) = builder.build() {
+    window.paint_path(path, color);
   }
 }
 
@@ -589,25 +1300,16 @@ mod tests {
     cx.update(|window, cx| {
       let _ = window.draw(cx);
       let quads = window.painted_quads();
-      let mode_button_color: gpui::Hsla = gpui::rgb(crate::gui_theme::PRIMARY).into();
+      let card_color: gpui::Hsla = gpui::rgb(crate::gui_theme::GuiPalette::new(false).surface_elevated).into();
       let mode_quads: Vec<_> = quads
         .iter()
-        .filter(|quad| quad.background.as_solid() == Some(mode_button_color))
+        .filter(|quad| quad.background.as_solid() == Some(card_color))
         .collect();
-      eprintln!(
-        "viewport={:?} quads={} mode_quads={}",
-        window.viewport_size(),
-        quads.len(),
-        mode_quads.len()
-      );
-      for quad in &mode_quads {
-        eprintln!("  mode quad {:?}", quad.bounds);
-      }
       assert!(
         mode_quads
           .iter()
           .any(|quad| quad.bounds.size.width.0 > 0.0 && quad.bounds.size.height.0 > 0.0),
-        "difficulty mode buttons were not laid out: {mode_quads:?}"
+        "difficulty mode cards were not laid out: {mode_quads:?}"
       );
     });
   }

@@ -50,10 +50,40 @@ pub enum GuessResult {
   Won { attempts: usize },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proximity {
+  Ready,
+  Cold,
+  Warm,
+  Hot,
+  Win,
+}
+
+impl Proximity {
+  pub fn label(self) -> &'static str {
+    match self {
+      Proximity::Ready => "READY",
+      Proximity::Cold => "COLD ECHO",
+      Proximity::Warm => "WARM SIGNAL",
+      Proximity::Hot => "CRITICAL HOT",
+      Proximity::Win => "LOCKED",
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuessDirection {
+  Low,
+  High,
+  Win,
+}
+
 pub struct GameState {
   pub secret: u8,
   pub min: u8,
   pub max: u8,
+  pub min_bound: u8,
+  pub max_bound: u8,
   pub attempts: usize,
   pub guesses: Vec<u8>,
   buttons: Vec<u8>,
@@ -68,6 +98,8 @@ impl GameState {
       secret,
       min,
       max,
+      min_bound: min,
+      max_bound: max,
       attempts: 0,
       guesses: Vec::new(),
       buttons: Vec::new(),
@@ -122,10 +154,17 @@ impl GameState {
     self.attempts += 1;
     self.guesses.insert(0, n);
     if n == self.secret {
+      self.min_bound = n;
+      self.max_bound = n;
       GuessResult::Won {
         attempts: self.attempts,
       }
     } else {
+      if n < self.secret {
+        self.min_bound = self.min_bound.max(n.saturating_add(1));
+      } else {
+        self.max_bound = self.max_bound.min(n.saturating_sub(1));
+      }
       self.buttons = self.build_buttons();
       if n > self.secret {
         GuessResult::TooHigh
@@ -133,6 +172,51 @@ impl GameState {
         GuessResult::TooLow
       }
     }
+  }
+
+  pub fn won(&self) -> bool {
+    self.guesses.first() == Some(&self.secret)
+  }
+
+  pub fn proximity(&self) -> Proximity {
+    let Some(&last) = self.guesses.first() else {
+      return Proximity::Ready;
+    };
+    let diff = self.secret.abs_diff(last);
+    if diff == 0 {
+      return Proximity::Win;
+    }
+    let ratio = f32::from(diff) / f32::from(self.max.max(1));
+    if diff <= 2 || ratio <= 0.05 {
+      Proximity::Hot
+    } else if ratio <= 0.18 {
+      Proximity::Warm
+    } else {
+      Proximity::Cold
+    }
+  }
+
+  pub fn last_direction(&self) -> Option<GuessDirection> {
+    self.guesses.first().map(|&n| self.direction_of(n))
+  }
+
+  pub fn direction_of(&self, guess: u8) -> GuessDirection {
+    if guess == self.secret {
+      GuessDirection::Win
+    } else if guess < self.secret {
+      GuessDirection::Low
+    } else {
+      GuessDirection::High
+    }
+  }
+
+  pub fn narrowed_pct(&self) -> u8 {
+    if self.won() {
+      return 100;
+    }
+    let total = f32::from(self.max.max(1));
+    let remaining = f32::from(self.max_bound.saturating_sub(self.min_bound).saturating_add(1)).max(1.0);
+    (((total - remaining) / total) * 100.0).round().clamp(0.0, 100.0) as u8
   }
 }
 
@@ -145,6 +229,8 @@ mod tests {
       secret,
       min,
       max,
+      min_bound: min,
+      max_bound: max,
       attempts: 0,
       guesses: Vec::new(),
       buttons: Vec::new(),
@@ -292,5 +378,33 @@ mod tests {
       state.guess(n);
     }
     assert_eq!(state.current_buttons(), vec![16, 17, 18, 19, 20]);
+  }
+
+  #[test]
+  fn bounds_and_proximity_update_on_guesses() {
+    let mut state = state_with(50, 1, 100);
+    assert_eq!(state.proximity(), Proximity::Ready);
+    assert_eq!((state.min_bound, state.max_bound), (1, 100));
+    assert_eq!(state.narrowed_pct(), 0);
+
+    state.guess(20);
+    assert_eq!((state.min_bound, state.max_bound), (21, 100));
+    assert_eq!(state.proximity(), Proximity::Cold);
+    assert_eq!(state.last_direction(), Some(GuessDirection::Low));
+
+    state.guess(60);
+    assert_eq!((state.min_bound, state.max_bound), (21, 59));
+    assert_eq!(state.proximity(), Proximity::Warm);
+    assert_eq!(state.last_direction(), Some(GuessDirection::High));
+
+    state.guess(49);
+    assert_eq!((state.min_bound, state.max_bound), (50, 59));
+    assert_eq!(state.proximity(), Proximity::Hot);
+
+    state.guess(50);
+    assert!(state.won());
+    assert_eq!((state.min_bound, state.max_bound), (50, 50));
+    assert_eq!(state.proximity(), Proximity::Win);
+    assert_eq!(state.narrowed_pct(), 100);
   }
 }
