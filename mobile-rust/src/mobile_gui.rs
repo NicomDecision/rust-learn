@@ -67,6 +67,13 @@ impl MobileGuessGame {
       window.viewport_size(),
       window.scale_factor()
     );
+    #[cfg(any(target_os = "ios", feature = "test-support"))]
+    cx.observe_global::<crate::IosPreferences>(|this, cx| {
+      let preferences = *cx.global::<crate::IosPreferences>();
+      this.sync_ios_appearance(preferences.dark, cx);
+    })
+    .detach();
+    #[cfg(not(target_os = "ios"))]
     cx.observe_window_appearance(window, |this, window, cx| {
       if !this.theme_override {
         Theme::sync_system_appearance(Some(window), cx);
@@ -75,6 +82,22 @@ impl MobileGuessGame {
     })
     .detach();
     this
+  }
+
+  #[cfg(any(target_os = "ios", feature = "test-support"))]
+  fn sync_ios_appearance(&self, dark: bool, cx: &mut Context<Self>) {
+    if !self.theme_override {
+      Theme::change(
+        if dark {
+          ThemeMode::Dark
+        } else {
+          ThemeMode::Light
+        },
+        None,
+        cx,
+      );
+      cx.notify();
+    }
   }
 
   fn start_game(&mut self, level: Level, cx: &mut Context<Self>) {
@@ -131,7 +154,12 @@ impl MobileGuessGame {
     cx.notify();
   }
 
-  fn render_header(&self, palette: GuiPalette, dark: bool, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render_header(
+    &self,
+    palette: GuiPalette,
+    dark: bool,
+    cx: &mut Context<Self>,
+  ) -> impl IntoElement {
     let in_game = matches!(self.screen, Screen::Playing { .. });
     let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
@@ -311,12 +339,7 @@ impl MobileGuessGame {
                   .child(badge),
               ),
           )
-          .child(
-            div()
-              .text_xs()
-              .text_color(rgb(palette.muted))
-              .child(desc),
-          )
+          .child(div().text_xs().text_color(rgb(palette.muted)).child(desc))
           .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
       );
     }
@@ -558,35 +581,31 @@ impl MobileGuessGame {
     let numberline_card = self.render_numberline(palette, state);
     let candidates_panel = self.render_candidates_panel(palette, state, cx);
 
-    let mut page = div()
-      .relative()
-      .flex_1()
-      .w_full()
-      .child(
-        div()
-          .id("playing-scroll")
-          .size_full()
-          .overflow_y_scroll()
-          .flex()
-          .flex_col()
-          .items_center()
-          .px(px(14.0))
-          .py(px(12.0))
-          .pb(px(16.0 + bottom_inset()))
-          .child(
-            div()
-              .w_full()
-              .max_w(px(420.0))
-              .flex()
-              .flex_col()
-              .gap(px(12.0))
-              .child(mode_pill)
-              .child(proximity_zone)
-              .child(status_banner)
-              .child(numberline_card)
-              .child(candidates_panel),
-          ),
-      );
+    let mut page = div().relative().flex_1().w_full().child(
+      div()
+        .id("playing-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .items_center()
+        .px(px(14.0))
+        .py(px(12.0))
+        .pb(px(16.0 + bottom_inset()))
+        .child(
+          div()
+            .w_full()
+            .max_w(px(420.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(mode_pill)
+            .child(proximity_zone)
+            .child(status_banner)
+            .child(numberline_card)
+            .child(candidates_panel),
+        ),
+    );
 
     if state.won() {
       page = page.child(self.render_win_modal(palette, level, state, cx));
@@ -891,9 +910,7 @@ impl MobileGuessGame {
           origin: point(px(cx - r), px(cy - r)),
           size: size(px(r * 2.0), px(r * 2.0)),
         };
-        window.paint_quad(
-          fill(halo_bounds, rgba(with_alpha(win_hex, 0x16))).corner_radii(px(r)),
-        );
+        window.paint_quad(fill(halo_bounds, rgba(with_alpha(win_hex, 0x16))).corner_radii(px(r)));
 
         paint_circle_stroke(
           window,
@@ -942,6 +959,7 @@ impl MobileGuessGame {
       .right_0()
       .bottom_0()
       .left_0()
+      .occlude()
       .bg(rgba(with_alpha(palette.background, 0xCC)))
       .flex()
       .items_center()
@@ -1155,7 +1173,7 @@ fn status_bar_inset() -> f32 {
 fn bottom_inset() -> f32 {
   #[cfg(target_os = "ios")]
   {
-    gpui_mobile::safe_area_insets().2
+    gpui_mobile::safe_area_insets().1
   }
   #[cfg(not(target_os = "ios"))]
   {
@@ -1300,7 +1318,8 @@ mod tests {
     cx.update(|window, cx| {
       let _ = window.draw(cx);
       let quads = window.painted_quads();
-      let card_color: gpui::Hsla = gpui::rgb(crate::gui_theme::GuiPalette::new(false).surface_elevated).into();
+      let card_color: gpui::Hsla =
+        gpui::rgb(crate::gui_theme::GuiPalette::new(false).surface_elevated).into();
       let mode_quads: Vec<_> = quads
         .iter()
         .filter(|quad| quad.background.as_solid() == Some(card_color))
@@ -1310,6 +1329,49 @@ mod tests {
           .iter()
           .any(|quad| quad.bounds.size.width.0 > 0.0 && quad.bounds.size.height.0 > 0.0),
         "difficulty mode cards were not laid out: {mode_quads:?}"
+      );
+    });
+  }
+
+  #[cfg(feature = "test-support")]
+  #[gpui::test]
+  fn ios_preferences_follow_system_until_manual_override(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::component::theme::{Theme, ThemeMode};
+
+    cx.update(|cx| {
+      gpui_kit::init(cx);
+      Theme::change(ThemeMode::Light, None, cx);
+    });
+    let (game, cx) = cx.add_window_view(super::MobileGuessGame::new);
+    cx.update(|_, cx| {
+      crate::IosPreferences {
+        dark: true,
+        reduce_motion: true,
+      }
+      .apply(cx);
+    });
+    cx.update(|_, cx| {
+      assert!(Theme::global(cx).is_dark());
+      assert!(cx.reduce_motion());
+    });
+    cx.update(|_, cx| {
+      game.update(cx, |game, _| game.theme_override = true);
+    });
+    cx.update(|_, cx| {
+      crate::IosPreferences {
+        dark: false,
+        reduce_motion: false,
+      }
+      .apply(cx);
+    });
+    cx.update(|_, cx| {
+      assert!(
+        Theme::global(cx).is_dark(),
+        "system change replaced manual theme"
+      );
+      assert!(
+        !cx.reduce_motion(),
+        "theme override must not override accessibility"
       );
     });
   }

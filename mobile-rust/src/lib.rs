@@ -125,10 +125,58 @@ fn record_ios_startup_error(message: String) {
   *ios_startup_error_slot().lock().unwrap() = Some(message);
 }
 
+#[cfg(any(target_os = "ios", feature = "test-support"))]
+#[derive(Clone, Copy, Default)]
+struct IosPreferences {
+  dark: bool,
+  reduce_motion: bool,
+}
+
+#[cfg(any(target_os = "ios", feature = "test-support"))]
+impl gpui::Global for IosPreferences {}
+
+#[cfg(any(target_os = "ios", feature = "test-support"))]
+impl IosPreferences {
+  fn apply(self, cx: &mut gpui::App) {
+    cx.set_reduce_motion(self.reduce_motion);
+    cx.set_global(self);
+  }
+}
+
+#[cfg(target_os = "ios")]
+thread_local! {
+  static IOS_PREFERENCES: std::cell::Cell<IosPreferences> = Default::default();
+  static IOS_APP: std::cell::RefCell<Option<gpui::AsyncApp>> = const { std::cell::RefCell::new(None) };
+}
+
+// UIKit calls this on the main thread, outside GPUI updates, including before launch.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn guess_game_ios_set_preferences(dark: bool, reduce_motion: bool) {
+  let preferences = IosPreferences {
+    dark,
+    reduce_motion,
+  };
+  IOS_PREFERENCES.set(preferences);
+  let app = IOS_APP.with(|app| app.borrow().clone());
+  if let Some(app) = app {
+    app.update(|cx| {
+      preferences.apply(cx);
+    });
+  }
+}
+
 #[cfg(target_os = "ios")]
 fn launch_ios_app(cx: &mut App) {
   gpui_kit::init(cx);
-  gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
+  let preferences = IOS_PREFERENCES.get();
+  preferences.apply(cx);
+  let mode = if preferences.dark {
+    gpui_kit::component::ThemeMode::Dark
+  } else {
+    gpui_kit::component::ThemeMode::Light
+  };
+  gpui_kit::component::Theme::change(mode, None, cx);
   register_bundled_fonts(cx);
   if let Err(error) = cx.open_window(WindowOptions::default(), |window, cx| {
     let content = cx.new(|cx| mobile_gui::MobileGuessGame::new(window, cx));
@@ -141,6 +189,7 @@ fn launch_ios_app(cx: &mut App) {
     record_ios_startup_error(message);
     return;
   }
+  IOS_APP.with(|app| *app.borrow_mut() = Some(cx.to_async()));
   cx.activate(true);
 }
 

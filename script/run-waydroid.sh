@@ -4,7 +4,8 @@
 #   script/run-waydroid.sh
 #
 # Env: APP_VERSION (Gradle versionName), APP_ID, ANDROID_HOME, ANDROID_NDK_HOME,
-#      ANDROID_ABI (default: whatever the running Waydroid supports)
+#      ANDROID_ABI (default: whatever the running Waydroid supports),
+#      ANDROID_SERIAL (select the connected Waydroid ADB device if needed)
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,6 +29,15 @@ fi
 if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
   ANDROID_NDK_HOME="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
   export ANDROID_NDK_HOME
+fi
+
+adb=adb
+if ! command -v "$adb" >/dev/null; then
+  adb="${ANDROID_HOME:-}/platform-tools/adb"
+fi
+if ! command -v "$adb" >/dev/null || ! "$adb" get-state 2>/dev/null | grep -qx device; then
+  echo "error: connect ADB to Waydroid first; set ANDROID_SERIAL if multiple devices are connected" >&2
+  exit 1
 fi
 
 # Waydroid's image decides the ABI: x86_64 images reject arm64-only APKs.
@@ -74,15 +84,17 @@ echo "==> assembling APK ($abi)"
 apk="$repo_root/android/app/build/outputs/apk/release/app-release.apk"
 
 echo "==> installing $apk"
-waydroid app install "$apk"
-
-# 'waydroid app install' exits 0 even when the platform service rejects the APK,
-# so verify the package registered before launching it.
-apps="$(waydroid app list 2>/dev/null || true)"
-if ! grep -qF "packageName: $app_id" <<<"$apps"; then
-  echo "error: $app_id was not registered after install" >&2
+# Waydroid's installer can report success after rejection; ADB reports the update result.
+if ! install_result="$("$adb" install -r "$apk" 2>&1)"; then
+  echo "$install_result" >&2
+  echo "error: APK update failed; refusing to launch a possibly stale installation" >&2
   echo "APK ABIs: $(unzip -Z1 "$apk" 2>/dev/null | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')" >&2
   echo "Waydroid: $(waydroid prop get ro.product.cpu.abilist 2>/dev/null || echo unknown)" >&2
+  exit 1
+fi
+if ! grep -qx 'Success' <<<"$install_result"; then
+  echo "$install_result" >&2
+  echo "error: ADB did not confirm installation; refusing to launch" >&2
   exit 1
 fi
 
