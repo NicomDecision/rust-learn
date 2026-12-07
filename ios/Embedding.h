@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 
 void guess_game_ios_register_app(void);
+void guess_game_ios_set_preferences(bool dark, bool reduce_motion);
 char *guess_game_ios_startup_error(void);
 void guess_game_ios_free_string(char *ptr);
 void gpui_ios_set_embedded(void);

@@ -599,20 +599,6 @@ impl GuessGameApp {
       .child(pulse_ring)
       .child(dir_high);
 
-    let status_banner = div()
-      .w_full()
-      .px(px(14.0))
-      .py(px(9.0))
-      .rounded(px(12.0))
-      .bg(rgb(palette.surface_elevated))
-      .border_1()
-      .border_color(rgba(border_subtle(palette.accent)))
-      .text_center()
-      .text_sm()
-      .font_weight(FontWeight::SEMIBOLD)
-      .text_color(rgb(palette.foreground))
-      .child(message.to_string());
-
     let numberline_card = self.render_numberline(palette, state);
     let candidates_panel = self.render_candidates_panel(palette, state, cx);
 
@@ -640,7 +626,6 @@ impl GuessGameApp {
               .gap(px(14.0))
               .child(mode_pill)
               .child(proximity_zone)
-              .child(status_banner)
               .child(numberline_card)
               .child(candidates_panel),
           ),
