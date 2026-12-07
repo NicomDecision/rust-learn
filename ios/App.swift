@@ -163,14 +163,45 @@ private final class GameViewController: UIViewController {
     private var errorLabel: UILabel?
     private var retryButton: UIButton?
     private var hasRetried = false
+    private var hasAppeared = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(queuePreferencesSync),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(queuePreferencesSync),
+            name: UIApplication.didBecomeActiveNotification, object: nil
+        )
         startGame()
     }
 
+    private func syncSystemPreferences() {
+        guess_game_ios_set_preferences(
+            traitCollection.userInterfaceStyle == .dark,
+            UIAccessibility.isReduceMotionEnabled
+        )
+    }
+
+    @objc private func queuePreferencesSync() {
+        // Avoid re-entering GPUI if UIKit changes traits during a GPUI update.
+        DispatchQueue.main.async { [weak self] in
+            self?.syncSystemPreferences()
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            queuePreferencesSync()
+        }
+    }
+
     private func startGame() {
+        syncSystemPreferences()
         switch GPUIEmbeddedView.start(frame: .zero) {
         case .success(let gameView):
             self.gameView = gameView
@@ -183,6 +214,9 @@ private final class GameViewController: UIViewController {
                 gameView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 gameView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             ])
+            if hasAppeared {
+                startRendering()
+            }
         case .failure(let failure):
             showError(message: failure.message)
         }
@@ -235,6 +269,12 @@ private final class GameViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
+        syncSystemPreferences()
+        startRendering()
+    }
+
+    private func startRendering() {
         guard let gameView else { return }
         // Publish the final geometry before the first display-link tick in case
         // no layout pass ran after the view was attached.
@@ -248,6 +288,7 @@ private final class GameViewController: UIViewController {
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        hasAppeared = false
         displayLink?.invalidate()
         displayLink = nil
         super.viewWillDisappear(animated)
