@@ -1,0 +1,39 @@
+name: Build iOS Simulator app
+description: Generate the Xcode project and package an arm64 iOS Simulator .app as a zip
+
+outputs:
+  zip-path:
+    description: Path to the zipped simulator app
+    value: ${{ steps.package.outputs.zip-path }}
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-apple-ios-sim
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: mobile-rust -> target
+    - name: Install XcodeGen
+      shell: bash
+      run: brew install xcodegen
+    - name: Generate Xcode project
+      shell: bash
+      working-directory: ios
+      run: xcodegen generate --spec project.yml
+    - name: Build simulator app
+      id: package
+      shell: bash
+      run: |
+        # The project's pre-build script compiles the Rust static library.
+        xcodebuild -project ios/GuessGame.xcodeproj \
+          -scheme GuessGame \
+          -destination 'generic/platform=iOS Simulator' \
+          -configuration Release \
+          -derivedDataPath ios/build-sim \
+          CODE_SIGNING_ALLOWED=NO build
+        APP=ios/build-sim/Build/Products/Release-iphonesimulator/GuessGame.app
+        test -d "$APP"
+        ditto -c -k --sequesterRsrc --keepParent "$APP" guess-game-ios-simulator.zip
+        echo "zip-path=guess-game-ios-simulator.zip" >> "$GITHUB_OUTPUT"

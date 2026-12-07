@@ -139,7 +139,14 @@ cargo check --manifest-path mobile-rust/Cargo.toml \
   --lib --target aarch64-apple-ios
 ```
 
-GitHub Releases include an unsigned device IPA. It needs Apple code signing before installing on an iPhone and is not a TestFlight archive.
+GitHub Releases include `guess-game-ios-simulator.zip` for Apple Silicon simulators. Unzip it, then:
+
+```bash
+xcrun simctl install booted GuessGame.app
+xcrun simctl launch booted com.nicomua.guessgame
+```
+
+Releases also include an unsigned device IPA, which will not install on a simulator. It needs Apple code signing before installing on an iPhone and is not a TestFlight archive.
 
 ## Testing
 
