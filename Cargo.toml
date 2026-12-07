@@ -1,6 +1,6 @@
 [package]
 name = "guess-game"
-version = "0.1.19"
+version = "0.1.20"
 edition = "2024"
 default-run = "guess-game"
 description = "Number-guessing game with selectable GPUI desktop and Ratatui terminal interfaces"
