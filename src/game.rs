@@ -76,20 +76,26 @@ impl GameState {
     state
   }
 
+  // Hard (max > 50) offers 20 choices per turn, other wide levels 10.
+  fn button_count(&self) -> usize {
+    if self.max > 50 { 20 } else { 10 }
+  }
+
   // Buttons the player may pick this turn. Easy shows a fixed 1-10 grid;
-  // wider levels show 10 numbers with the secret always included. Stored and
-  // only rebuilt on a wrong guess so the set never changes between renders.
+  // wider levels show a random subset with the secret always included. Stored
+  // and only rebuilt on a wrong guess so the set never changes between renders.
   fn build_buttons(&self) -> Vec<u8> {
     if self.max <= 10 {
       return (self.min..=self.max).collect();
     }
+    let count = self.button_count();
     let mut candidates: Vec<u8> = (self.min..=self.max)
       .filter(|n| *n != self.secret && !self.guesses.contains(n))
       .collect();
     candidates.shuffle(&mut rand::rng());
-    let mut buttons = Vec::with_capacity(10);
+    let mut buttons = Vec::with_capacity(count);
     buttons.push(self.secret);
-    buttons.extend(candidates.into_iter().take(9));
+    buttons.extend(candidates.into_iter().take(count - 1));
     buttons.sort_unstable();
     buttons
   }
@@ -228,11 +234,12 @@ mod tests {
       let mut state = GameState::new(hit);
       for _ in 0..50 {
         let buttons = state.current_buttons();
-        assert_eq!(buttons.len(), 10);
+        let expected = if matches!(hit, Level::Hard) { 20 } else { 10 };
+        assert_eq!(buttons.len(), expected);
         let mut sorted = buttons.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 10);
+        assert_eq!(sorted.len(), expected);
         assert!(buttons.contains(&state.secret));
         assert!(buttons.iter().all(|n| *n >= state.min && *n <= state.max));
         let _ = state.guess(state.secret);
@@ -267,7 +274,7 @@ mod tests {
       state.guess(n);
     }
     let buttons = state.current_buttons();
-    assert_eq!(buttons.len(), 10);
+    assert_eq!(buttons.len(), 20);
     assert!(buttons.contains(&state.secret));
     for n in &state.guesses {
       assert!(!buttons.contains(n), "{n} must not be offered again");

@@ -49,7 +49,7 @@ fn main() {
     .run(move |cx: &mut App| {
       gpui_kit::init(cx);
       gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
-      let bounds = Bounds::centered(None, size(px(720.0), px(600.0)), cx);
+      let bounds = Bounds::centered(None, size(px(720.0), px(700.0)), cx);
       let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         show: true,

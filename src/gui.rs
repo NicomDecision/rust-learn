@@ -12,6 +12,14 @@ use gpui_kit::{
 
 const TITLE_ART: &str = include_str!("splash_title.txt");
 
+// Noto Sans Mono is absent on macOS; the fallback font has wide block glyphs
+// that misalign and wrap the title.
+const TITLE_FONT: &str = if cfg!(target_os = "macos") {
+  "Menlo"
+} else {
+  "Noto Sans Mono"
+};
+
 #[derive(Clone, Copy)]
 struct Palette {
   background: u32,
@@ -213,7 +221,8 @@ impl GuessGameApp {
       .child(
         div()
           .text_size(px(12.0))
-          .font_family("Noto Sans Mono")
+          .whitespace_nowrap()
+          .font_family(TITLE_FONT)
           .font_weight(FontWeight::BLACK)
           .text_color(rgb(0x7ea2ff))
           .child(StyledText::new(TITLE_ART).with_highlights(highlights)),

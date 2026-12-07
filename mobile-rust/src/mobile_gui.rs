@@ -194,6 +194,25 @@ impl MobileGuessGame {
   }
 }
 
+// Top safe-area inset (status bar / notch) in logical pixels.
+fn status_bar_inset() -> f32 {
+  #[cfg(target_os = "android")]
+  {
+    gpui_mobile::android::jni::platform()
+      .and_then(|platform| platform.primary_window())
+      .map(|window| window.safe_area_insets_logical().top)
+      .unwrap_or(0.0)
+  }
+  #[cfg(target_os = "ios")]
+  {
+    gpui_mobile::safe_area_insets().0
+  }
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
+  {
+    0.0
+  }
+}
+
 impl Render for MobileGuessGame {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     if matches!(self.screen, Screen::Difficulty) && !cx.reduce_motion() {
@@ -508,9 +527,10 @@ impl Render for MobileGuessGame {
         cx.notify();
       }));
 
+    let header_height = 80.0 + status_bar_inset();
     let content_area = div()
       .absolute()
-      .top(px(80.0))
+      .top(px(header_height))
       .right(px(0.0))
       .bottom(px(0.0))
       .left(px(0.0))
@@ -526,7 +546,7 @@ impl Render for MobileGuessGame {
       .top(px(0.0))
       .right(px(0.0))
       .left(px(0.0))
-      .h(px(80.0))
+      .h(px(header_height))
       .flex()
       .items_end()
       .justify_end()
