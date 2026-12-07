@@ -16,8 +16,19 @@ const MONO_FONT: &str = if cfg!(target_os = "macos") {
   "monospace"
 };
 
+actions!(guess_game, [SwitchWinButton]);
+
+fn win_key_bindings() -> [KeyBinding; 2] {
+  [
+    KeyBinding::new("tab", SwitchWinButton, Some("GuessGameWin")),
+    KeyBinding::new("shift-tab", SwitchWinButton, Some("GuessGameWin")),
+  ]
+}
+
 enum Screen {
-  Menu { selected: usize },
+  Menu {
+    selected: usize,
+  },
   Playing {
     level: Level,
     state: GameState,
@@ -35,6 +46,7 @@ pub struct GuessGameApp {
 
 impl GuessGameApp {
   pub fn new(initial_level: Option<Level>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    cx.bind_keys(win_key_bindings());
     let screen = match initial_level {
       Some(level) => playing_screen(level),
       None => Screen::Menu { selected: 0 },
@@ -144,18 +156,6 @@ impl GuessGameApp {
       Screen::Playing { level, state, .. } => {
         if state.won() {
           match key {
-            "left" | "h" => {
-              self.win_selected = 0;
-              cx.notify();
-            }
-            "right" | "l" => {
-              self.win_selected = 1;
-              cx.notify();
-            }
-            "tab" => {
-              self.win_selected = 1 - self.win_selected;
-              cx.notify();
-            }
             "enter" => {
               let level = *level;
               if self.win_selected == 0 {
@@ -263,7 +263,12 @@ impl GuessGameApp {
       .child(actions)
   }
 
-  fn render_menu(&self, palette: GuiPalette, selected: usize, cx: &mut Context<Self>) -> AnyElement {
+  fn render_menu(
+    &self,
+    palette: GuiPalette,
+    selected: usize,
+    cx: &mut Context<Self>,
+  ) -> AnyElement {
     let sweep_angle = (self.tick as f32 * 0.025) % std::f32::consts::TAU;
     let stroke_color: Hsla = rgba(with_alpha(palette.accent, 0x38)).into();
     let sweep_color: Hsla = rgba(with_alpha(palette.accent, 0x24)).into();
@@ -366,12 +371,7 @@ impl GuessGameApp {
                   .child(badge),
               ),
           )
-          .child(
-            div()
-              .text_xs()
-              .text_color(rgb(palette.muted))
-              .child(desc),
-          )
+          .child(div().text_xs().text_color(rgb(palette.muted)).child(desc))
           .on_click(cx.listener(move |this, _, window, cx| {
             this.start_game(level, window, cx);
           })),
@@ -701,9 +701,14 @@ impl GuessGameApp {
           origin: point(px(x0), bounds.origin.y),
           size: size(px(active_w), h),
         };
-        window.paint_quad(
-          quad(active_bounds, r, win_fill, Edges::all(px(1.0)), win_border, BorderStyle::Solid),
-        );
+        window.paint_quad(quad(
+          active_bounds,
+          r,
+          win_fill,
+          Edges::all(px(1.0)),
+          win_border,
+          BorderStyle::Solid,
+        ));
 
         let cy = oy + bh * 0.5;
         for &(pos, color_hex, is_win) in &dots {
@@ -952,9 +957,7 @@ impl GuessGameApp {
           origin: point(px(cx - r), px(cy - r)),
           size: size(px(r * 2.0), px(r * 2.0)),
         };
-        window.paint_quad(
-          fill(halo_bounds, rgba(with_alpha(win_hex, 0x16))).corner_radii(px(r)),
-        );
+        window.paint_quad(fill(halo_bounds, rgba(with_alpha(win_hex, 0x16))).corner_radii(px(r)));
 
         // Thin precision ring
         paint_circle_stroke(
@@ -1252,10 +1255,20 @@ impl Render for GuessGameApp {
       } => self.render_playing(palette, *level, state, message, cx),
     };
 
+    let win_modal =
+      !self.confirm_quit && matches!(&self.screen, Screen::Playing { state, .. } if state.won());
     let mut root = div()
       .relative()
-      .key_context("GuessGame")
+      .key_context(if win_modal {
+        "GuessGameWin"
+      } else {
+        "GuessGame"
+      })
       .track_focus(&self.focus_handle)
+      .on_action(cx.listener(|this, _: &SwitchWinButton, _, cx| {
+        this.win_selected = 1 - this.win_selected;
+        cx.notify();
+      }))
       .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
         this.handle_key(event, window, cx);
       }))
@@ -1343,5 +1356,38 @@ fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32
   }
   if let Ok(path) = builder.build() {
     window.paint_path(path, color);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{SwitchWinButton, win_key_bindings};
+  use gpui_kit::{Action, KeyBinding, KeyContext, Keymap, Keystroke, actions};
+
+  actions!(gui_tests, [DefaultTab]);
+
+  #[test]
+  fn win_tab_binding_overrides_root_navigation_only_in_modal() {
+    let mut keymap = Keymap::new(vec![
+      KeyBinding::new("tab", DefaultTab, Some("Root")),
+      KeyBinding::new("shift-tab", DefaultTab, Some("Root")),
+    ]);
+    keymap.add_bindings(win_key_bindings());
+
+    for key in ["tab", "shift-tab"] {
+      let input = [Keystroke::parse(key).unwrap()];
+      for (context, expected) in [
+        ("GuessGameWin", &SwitchWinButton as &dyn Action),
+        ("GuessGame", &DefaultTab as &dyn Action),
+      ] {
+        let contexts = [
+          KeyContext::parse("Root").unwrap(),
+          KeyContext::parse(context).unwrap(),
+        ];
+        let (bindings, pending) = keymap.bindings_for_input(&input, &contexts);
+        assert!(!pending);
+        assert!(bindings[0].action().partial_eq(expected));
+      }
+    }
   }
 }
