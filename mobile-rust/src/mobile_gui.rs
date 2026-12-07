@@ -7,6 +7,10 @@ use gpui::{
 use gpui_kit::component::theme::{Theme, ThemeMode};
 
 const MONO_FONT: &str = "DejaVu Sans Mono";
+// Android reports its real safe-area insets shortly after the window opens.
+// Until then, pad by a typical status bar height so nothing sits under it.
+const ANDROID_STATUS_BAR_FALLBACK: f32 = 24.0;
+const ANDROID_INSET_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const COIN_ROTATION_FRAMES: u16 = 120;
 const COIN_PIXELS: [&str; 7] = [
   "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
@@ -35,6 +39,8 @@ pub struct MobileGuessGame {
   tick: u64,
   celebration: Option<CoinCelebration>,
   theme_override: bool,
+  #[cfg(target_os = "android")]
+  created_at: std::time::Instant,
 }
 
 impl MobileGuessGame {
@@ -58,6 +64,8 @@ impl MobileGuessGame {
       tick: 0,
       celebration: None,
       theme_override: false,
+      #[cfg(target_os = "android")]
+      created_at: std::time::Instant::now(),
     };
     #[cfg(target_os = "ios")]
     log::info!(
@@ -1140,10 +1148,18 @@ impl MobileGuessGame {
 fn status_bar_inset() -> f32 {
   #[cfg(target_os = "android")]
   {
-    gpui_mobile::android::jni::platform()
+    // gpui-mobile derives these from the window's content rect, which only
+    // excludes the system bars once the activity is edge-to-edge (see
+    // MainActivity). Zero also means "not reported yet", so fall back.
+    let reported = gpui_mobile::android::jni::platform()
       .and_then(|platform| platform.primary_window())
       .map(|window| window.safe_area_insets_logical().top)
-      .unwrap_or(0.0)
+      .unwrap_or(0.0);
+    if reported > 0.0 {
+      reported
+    } else {
+      ANDROID_STATUS_BAR_FALLBACK
+    }
   }
   #[cfg(target_os = "ios")]
   {
@@ -1166,15 +1182,36 @@ fn bottom_inset() -> f32 {
   }
 }
 
+impl MobileGuessGame {
+  // Whether Android hasn't reported its status bar inset yet.
+  fn waiting_for_insets(&self) -> bool {
+    #[cfg(target_os = "android")]
+    {
+      self.created_at.elapsed() < ANDROID_INSET_GRACE
+        && gpui_mobile::android::jni::platform()
+          .and_then(|platform| platform.primary_window())
+          .map(|window| window.safe_area_insets_logical().top <= 0.0)
+          .unwrap_or(true)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+      false
+    }
+  }
+}
+
 impl Render for MobileGuessGame {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let animate = match &self.screen {
       Screen::Difficulty => true,
       Screen::Playing { state, .. } => state.won(),
     };
-    if animate && !cx.reduce_motion() {
+    let waiting_for_insets = self.waiting_for_insets();
+    if (animate || waiting_for_insets) && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {
-        this.tick = this.tick.wrapping_add(1);
+        if !this.waiting_for_insets() {
+          this.tick = this.tick.wrapping_add(1);
+        }
         cx.notify();
       });
     }

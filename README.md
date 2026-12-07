@@ -104,7 +104,15 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 (cd ios && xcodegen generate --spec project.yml)
 ```
 
-Build and run in the simulator:
+Build and run in the simulator (one step: generates the project, boots the simulator, builds, installs, launches):
+
+```bash
+script/run-ios-sim.sh                 # first available device matching SIMULATOR_DEVICE, default "iPhone 16"
+script/run-ios-sim.sh "iPhone 18 Pro"  # or a UDID
+script/run-ios-sim.sh --release --logs "iPhone 18 Pro"
+```
+
+Equivalent by hand:
 
 ```bash
 xcodebuild -project ios/GuessGame.xcodeproj \
@@ -113,7 +121,8 @@ xcodebuild -project ios/GuessGame.xcodeproj \
   -derivedDataPath ios/build \
   CODE_SIGNING_ALLOWED=NO build
 xcrun simctl boot "iPhone 15"   # any available simulator; skip if already booted
-open -a Simulator
+# No standalone Simulator.app on Xcode 26+; simctl works headless, or open
+# "$(xcode-select -p)/Applications/Simulator.app" where it still exists.
 xcrun simctl install booted ios/build/Build/Products/Debug-iphonesimulator/GuessGame.app
 xcrun simctl launch booted com.nicomua.guessgame
 ```

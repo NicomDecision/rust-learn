@@ -6,6 +6,7 @@ mobile-rust/target/
 android/.idea/
 android/.gradle/
 /ios/GuessGame.xcodeproj/
+/ios/Info.plist
 /ios/build/
 .DS_Store
 design-ref/thermal-sonar/

@@ -10,6 +10,14 @@ targets:
     platform: iOS
     sources:
       - path: App.swift
+    info:
+      path: Info.plist
+      properties:
+        # Portrait only: the layout is a tall, single-column mobile UI.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nicomua.guessgame
