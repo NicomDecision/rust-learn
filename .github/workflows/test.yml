@@ -18,18 +18,18 @@ concurrency:
 jobs:
   test-root:
     name: Desktop unit tests
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/setup
       - name: Run desktop tests
         run: cargo test --verbose
 
   test-android:
     name: Android Rust unit tests
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/setup
         with:
           workspaces: mobile-rust -> target
@@ -39,9 +39,9 @@ jobs:
 
   check-ios-linux:
     name: iOS Rust cross-check
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
@@ -53,11 +53,11 @@ jobs:
 
   build-android:
     name: Android APK build
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: [test-android]
     if: ${{ !inputs.skip-mobile-builds }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/build-android
         id: android-build
       - uses: actions/upload-artifact@v7
@@ -67,7 +67,7 @@ jobs:
 
   build-ios-ipa:
     name: Unsigned iOS device IPA
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     needs: [check-ios-linux]
     if: ${{ !inputs.skip-mobile-builds }}
     steps:
