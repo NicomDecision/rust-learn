@@ -33,7 +33,7 @@ cargo run -- --cli --level hard
 
 ## Requirements
 
-- Rust 1.85+ (2024 edition).
+- Rust 1.88+ (2024 edition).
 - Linux desktop build: `libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
 
 ## Build and run
@@ -98,7 +98,7 @@ Build and install the release variant:
 "$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/release/app-release.apk
 ```
 
-The release APK uses Android's debug signing key. Configure a private key for distribution. Set `APP_VERSION` to override the Gradle `versionName`.
+The release APK uses Android's debug signing key. It is not update-compatible across CI runs; configure a private key for distribution. Set `APP_VERSION` to override the Gradle `versionName`.
 
 APKs are written to `android/app/build/outputs/apk/`. The build supports only `arm64-v8a`; x86_64 emulators do not work. GitHub Releases include `guess-game-android-arm64.apk`.
 
