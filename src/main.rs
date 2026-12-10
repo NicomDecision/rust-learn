@@ -20,6 +20,7 @@ enum LevelArg {
   Easy,
   Medium,
   Hard,
+  Extreme,
 }
 
 impl From<LevelArg> for Level {
@@ -28,6 +29,7 @@ impl From<LevelArg> for Level {
       LevelArg::Easy => Level::Easy,
       LevelArg::Medium => Level::Medium,
       LevelArg::Hard => Level::Hard,
+      LevelArg::Extreme => Level::Extreme,
     }
   }
 }

@@ -33,13 +33,8 @@ fn key_bindings() -> [KeyBinding; 4] {
 }
 
 enum Screen {
-  Menu {
-    selected: usize,
-  },
-  Playing {
-    level: Level,
-    state: GameState,
-  },
+  Menu { selected: usize },
+  Playing { level: Level, state: GameState },
 }
 
 pub struct GuessGameApp {
@@ -86,7 +81,7 @@ impl GuessGameApp {
     let Screen::Playing { state, .. } = &mut self.screen else {
       return;
     };
-    if state.won() {
+    if state.won() || state.lost() {
       return;
     }
     if state.max <= 10 && state.guesses.contains(&number) {
@@ -127,6 +122,7 @@ impl GuessGameApp {
         "1" => self.start_game(Level::Easy, window, cx),
         "2" => self.start_game(Level::Medium, window, cx),
         "3" => self.start_game(Level::Hard, window, cx),
+        "4" => self.start_game(Level::Extreme, window, cx),
         "up" | "k" => {
           *selected = selected.saturating_sub(1);
           cx.notify();
@@ -142,7 +138,7 @@ impl GuessGameApp {
         _ => {}
       },
       Screen::Playing { level, state, .. } => {
-        if state.won() {
+        if state.won() || state.lost() {
           match key {
             "enter" => {
               let level = *level;
@@ -304,9 +300,10 @@ impl GuessGameApp {
 
     let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
     for (index, mode) in MODES.iter().enumerate() {
-      let (badge, desc) = mode.level.difficulty_meta();
+      let badge = mode.level.difficulty_meta();
       let is_selected = index == selected;
       let level = mode.level;
+      let extreme = matches!(level, Level::Extreme);
 
       cards = cards.child(
         div()
@@ -316,20 +313,29 @@ impl GuessGameApp {
           .py(px(14.0))
           .rounded(px(16.0))
           .border_1()
-          .border_color(if is_selected {
-            rgb(palette.accent).into()
+          .border_color(if extreme {
+            rgb(palette.hot)
+          } else if is_selected {
+            rgb(palette.accent)
           } else {
             rgba(border_strong(palette.accent))
           })
-          .bg(if is_selected {
+          .bg(if extreme {
+            rgba(with_alpha(palette.hot, 0x1C))
+          } else if is_selected {
             rgba(accent_soft(palette.accent))
           } else {
-            rgb(palette.surface_elevated).into()
+            rgb(palette.surface_elevated)
           })
           .cursor_pointer()
           .hover(|s| {
-            s.border_color(rgb(palette.accent))
-              .bg(rgba(accent_soft(palette.accent)))
+            if extreme {
+              s.border_color(rgb(palette.hot))
+                .bg(rgba(with_alpha(palette.hot, 0x2A)))
+            } else {
+              s.border_color(rgb(palette.accent))
+                .bg(rgba(accent_soft(palette.accent)))
+            }
           })
           .flex()
           .flex_col()
@@ -355,16 +361,60 @@ impl GuessGameApp {
                   .font_family(MONO_FONT)
                   .font_weight(FontWeight::BOLD)
                   .text_xs()
-                  .text_color(rgb(palette.accent))
+                  .text_color(rgb(if extreme { palette.hot } else { palette.accent }))
                   .child(badge),
               ),
           )
-          .child(div().text_xs().text_color(rgb(palette.muted)).child(desc))
           .on_click(cx.listener(move |this, _, window, cx| {
             this.start_game(level, window, cx);
           })),
       );
     }
+
+    let content = div()
+      .relative()
+      .w_full()
+      .max_w(px(420.0))
+      .flex()
+      .flex_col()
+      .items_center()
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_size(px(44.0))
+          .line_height(px(44.0))
+          .text_color(rgb(palette.foreground))
+          .child("GUESS"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_size(px(44.0))
+          .line_height(px(44.0))
+          .text_color(rgb(palette.accent))
+          .mb(px(10.0))
+          .child("GAME"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_xs()
+          .text_color(rgb(palette.muted))
+          .mb(px(22.0))
+          .child("ACOUSTIC CANDIDATE LOCATOR"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_xs()
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.accent))
+          .mb(px(14.0))
+          .child("— SELECT SECTOR DENSITY —"),
+      )
+      .child(cards);
 
     div()
       .relative()
@@ -378,52 +428,7 @@ impl GuessGameApp {
       .px(px(20.0))
       .py(px(24.0))
       .child(radar_bg)
-      .child(
-        div()
-          .relative()
-          .w_full()
-          .max_w(px(420.0))
-          .flex()
-          .flex_col()
-          .items_center()
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .font_weight(FontWeight::EXTRA_BOLD)
-              .text_size(px(44.0))
-              .line_height(px(44.0))
-              .text_color(rgb(palette.foreground))
-              .child("GUESS"),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .font_weight(FontWeight::EXTRA_BOLD)
-              .text_size(px(44.0))
-              .line_height(px(44.0))
-              .text_color(rgb(palette.accent))
-              .mb(px(10.0))
-              .child("GAME"),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .text_xs()
-              .text_color(rgb(palette.muted))
-              .mb(px(22.0))
-              .child("ACOUSTIC CANDIDATE LOCATOR"),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .text_xs()
-              .font_weight(FontWeight::BOLD)
-              .text_color(rgb(palette.accent))
-              .mb(px(14.0))
-              .child("— SELECT SECTOR DENSITY —"),
-          )
-          .child(cards),
-      )
+      .child(content)
       .into_any_element()
   }
 
@@ -533,11 +538,18 @@ impl GuessGameApp {
       .child(
         div()
           .font_family(MONO_FONT)
-          .text_size(px(34.0))
-          .line_height(px(38.0))
+          .text_size(px(28.0))
+          .line_height(px(34.0))
           .font_weight(FontWeight::EXTRA_BOLD)
           .text_color(rgb(palette.foreground))
-          .child(state.attempts.to_string()),
+          .child(format!(
+            "{} / {}",
+            state.attempts,
+            match state.max_attempts {
+              Some(m) => m.to_string(),
+              None => "∞".to_string(),
+            }
+          )),
       )
       .child(
         div()
@@ -620,6 +632,9 @@ impl GuessGameApp {
 
     if state.won() {
       page = page.child(self.render_win_modal(palette, level, state, cx));
+    }
+    if state.lost() {
+      page = page.child(self.render_loss_modal(palette, level, state, cx));
     }
 
     page.into_any_element()
@@ -823,10 +838,13 @@ impl GuessGameApp {
     };
 
     let won = state.won();
+    let lost = state.lost();
+    let over = won || lost;
     let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
     for &number in buttons {
       let is_winner = won && number == state.secret;
-      let disabled = won || (state.max <= 10 && state.guesses.contains(&number));
+      let is_revealed = lost && number == state.secret;
+      let disabled = over || (state.max <= 10 && state.guesses.contains(&number));
       let btn = div()
         .id(("cand", usize::from(number)))
         .h(px(46.0))
@@ -834,11 +852,15 @@ impl GuessGameApp {
         .border_1()
         .border_color(if is_winner {
           rgb(palette.win).into()
+        } else if is_revealed {
+          rgb(palette.hot)
         } else {
           rgba(border_strong(palette.accent))
         })
         .bg(if is_winner {
           rgba(with_alpha(palette.win, 0x2E))
+        } else if is_revealed {
+          rgba(with_alpha(palette.hot, 0x2E))
         } else {
           rgb(palette.surface).into()
         })
@@ -850,12 +872,14 @@ impl GuessGameApp {
         .font_weight(FontWeight::EXTRA_BOLD)
         .text_color(rgb(if is_winner {
           palette.win
+        } else if is_revealed {
+          palette.hot
         } else {
           palette.foreground
         }))
         .child(number.to_string());
 
-      let btn = if is_winner {
+      let btn = if is_winner || is_revealed {
         btn
       } else if disabled {
         btn.opacity(0.22).line_through()
@@ -1103,6 +1127,142 @@ impl GuessGameApp {
       .into_any_element()
   }
 
+  fn render_loss_modal(
+    &self,
+    palette: GuiPalette,
+    level: Level,
+    state: &GameState,
+    cx: &mut Context<Self>,
+  ) -> AnyElement {
+    let danger = palette.hot;
+
+    div()
+      .id("loss-modal-overlay")
+      .occlude()
+      .absolute()
+      .top_0()
+      .right_0()
+      .bottom_0()
+      .left_0()
+      .bg(rgba(with_alpha(palette.background, 0xCC)))
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(20.0))
+      .child(
+        div()
+          .relative()
+          .w_full()
+          .max_w(px(380.0))
+          .rounded(px(20.0))
+          .bg(rgb(palette.surface))
+          .border_1()
+          .border_color(rgba(with_alpha(danger, 0x88)))
+          .p(px(24.0))
+          .flex()
+          .flex_col()
+          .items_center()
+          .gap(px(12.0))
+          .child(
+            div()
+              .px(px(12.0))
+              .py(px(4.0))
+              .rounded_full()
+              .bg(rgba(with_alpha(danger, 0x1E)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::EXTRA_BOLD)
+              .text_color(rgb(danger))
+              .child("SIGNAL LOST"),
+          )
+          .child(
+            div()
+              .relative()
+              .w(px(96.0))
+              .h(px(96.0))
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(
+                div()
+                  .font_family(MONO_FONT)
+                  .text_size(px(40.0))
+                  .line_height(px(42.0))
+                  .font_weight(FontWeight::EXTRA_BOLD)
+                  .text_color(rgb(danger))
+                  .child(state.secret.to_string()),
+              ),
+          )
+          .child(
+            div()
+              .text_sm()
+              .text_color(rgb(palette.muted))
+              .mb(px(4.0))
+              .child(format!("Out of tries — the number was {}.", state.secret)),
+          )
+          .child(
+            div()
+              .w_full()
+              .grid()
+              .grid_cols(2)
+              .gap(px(10.0))
+              .child(
+                div()
+                  .id("loss-again-btn")
+                  .h(px(44.0))
+                  .px(px(14.0))
+                  .rounded(px(12.0))
+                  .bg(rgb(danger))
+                  .border_2()
+                  .border_color(rgb(if self.win_selected == 0 {
+                    palette.foreground
+                  } else {
+                    danger
+                  }))
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(rgb(0x2A0510))
+                  .text_sm()
+                  .font_weight(FontWeight::BOLD)
+                  .whitespace_nowrap()
+                  .cursor_pointer()
+                  .child("New Scan")
+                  .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_game(level, window, cx);
+                  })),
+              )
+              .child(
+                div()
+                  .id("loss-menu-btn")
+                  .h(px(44.0))
+                  .px(px(14.0))
+                  .rounded(px(12.0))
+                  .border_2()
+                  .border_color(if self.win_selected == 1 {
+                    rgb(palette.accent)
+                  } else {
+                    rgba(border_strong(palette.accent))
+                  })
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(rgb(palette.foreground))
+                  .text_sm()
+                  .font_weight(FontWeight::BOLD)
+                  .whitespace_nowrap()
+                  .cursor_pointer()
+                  .hover(|s| s.border_color(rgb(palette.accent)))
+                  .child("Change Difficulty")
+                  .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_menu(window, cx);
+                  })),
+              ),
+          ),
+      )
+      .into_any_element()
+  }
+
   fn render_quit_modal(&self, palette: GuiPalette, cx: &mut Context<Self>) -> AnyElement {
     div()
       .id("quit-modal-overlay")
@@ -1208,7 +1368,7 @@ impl Render for GuessGameApp {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let animate = match &self.screen {
       Screen::Menu { .. } => true,
-      Screen::Playing { state, .. } => state.won(),
+      Screen::Playing { state, .. } => state.won() || state.lost(),
     };
     if animate && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {

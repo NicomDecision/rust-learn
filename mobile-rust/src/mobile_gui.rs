@@ -124,6 +124,7 @@ impl MobileGuessGame {
       Level::Easy => "Pick one of the 10 numbers below.".to_string(),
       Level::Medium => "One of these 10 random numbers in 1–50 is the target.".to_string(),
       Level::Hard => "One of these 20 random numbers in 1–100 is the target.".to_string(),
+      Level::Extreme => "One of these 20 random numbers in 1–250 is the target.".to_string(),
     };
     let target = Screen::Playing {
       level,
@@ -174,7 +175,7 @@ impl MobileGuessGame {
       return;
     }
     if let Screen::Playing { state, message, .. } = &mut self.screen {
-      if state.won() {
+      if state.won() || state.lost() {
         return;
       }
       if state.max <= 10 && state.guesses.contains(&number) {
@@ -184,6 +185,9 @@ impl MobileGuessGame {
         GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
         GuessResult::Won { .. } => {
           *message = format!("Target locked! Frequency {number} confirmed.");
+        }
+        GuessResult::Lost { .. } => {
+          *message = format!("Out of tries — the number was {}.", state.secret);
         }
         GuessResult::TooLow | GuessResult::TooHigh => {
           let dir = if number < state.secret {
@@ -503,8 +507,9 @@ impl MobileGuessGame {
 
     let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
     for (index, mode) in MODES.iter().enumerate() {
-      let (badge, desc) = mode.level.difficulty_meta();
+      let badge = mode.level.difficulty_meta();
       let level = mode.level;
+      let extreme = matches!(level, Level::Extreme);
 
       cards = cards.child(
         div()
@@ -514,8 +519,16 @@ impl MobileGuessGame {
           .py(px(13.0))
           .rounded(px(16.0))
           .border_1()
-          .border_color(rgba(border_strong(palette.accent)))
-          .bg(rgb(palette.surface_elevated))
+          .border_color(if extreme {
+            rgb(palette.hot)
+          } else {
+            rgba(border_strong(palette.accent))
+          })
+          .bg(if extreme {
+            rgba(with_alpha(palette.hot, 0x1C))
+          } else {
+            rgb(palette.surface_elevated)
+          })
           .cursor_pointer()
           .flex()
           .flex_col()
@@ -541,11 +554,14 @@ impl MobileGuessGame {
                   .font_family(MONO_FONT)
                   .font_weight(FontWeight::BOLD)
                   .text_xs()
-                  .text_color(rgb(palette.accent))
+                  .text_color(rgb(if extreme {
+                    palette.hot
+                  } else {
+                    palette.accent
+                  }))
                   .child(badge),
               ),
           )
-          .child(div().text_xs().text_color(rgb(palette.muted)).child(desc))
           .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
       );
     }
@@ -744,11 +760,18 @@ impl MobileGuessGame {
       .child(
         div()
           .font_family(MONO_FONT)
-          .text_size(px(34.0))
+          .text_size(px(26.0))
           .line_height(px(38.0))
           .font_weight(FontWeight::EXTRA_BOLD)
           .text_color(rgb(palette.foreground))
-          .child(state.attempts.to_string()),
+          .child(format!(
+            "{} / {}",
+            state.attempts,
+            match state.max_attempts {
+              Some(m) => m.to_string(),
+              None => "∞".to_string(),
+            }
+          )),
       )
       .child(
         div()
@@ -846,6 +869,9 @@ impl MobileGuessGame {
 
     if state.won() {
       page = page.child(self.render_win_modal(palette, level, state, cx));
+    }
+    if state.lost() {
+      page = page.child(self.render_loss_modal(palette, level, state, cx));
     }
 
     match fade {
@@ -1075,10 +1101,11 @@ impl MobileGuessGame {
     };
 
     let won = state.won();
+    let over = won || state.lost();
     let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
     for &number in buttons {
       let is_winner = won && number == state.secret;
-      let disabled = won || (state.max <= 10 && state.guesses.contains(&number));
+      let disabled = over || (state.max <= 10 && state.guesses.contains(&number));
       let btn = div()
         .id(("guess", usize::from(number)))
         .h(px(46.0))
@@ -1329,6 +1356,128 @@ impl MobileGuessGame {
       .into_any_element()
   }
 
+  fn render_loss_modal(
+    &self,
+    palette: GuiPalette,
+    level: Level,
+    state: &GameState,
+    cx: &mut Context<Self>,
+  ) -> gpui::AnyElement {
+    let loss_hex = palette.hot;
+
+    div()
+      .id("loss-modal-overlay")
+      .absolute()
+      .top_0()
+      .right_0()
+      .bottom_0()
+      .left_0()
+      .occlude()
+      .bg(rgba(with_alpha(palette.background, 0xCC)))
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(18.0))
+      .child(
+        div()
+          .relative()
+          .w_full()
+          .max_w(px(340.0))
+          .rounded(px(20.0))
+          .bg(rgb(palette.surface))
+          .border_1()
+          .border_color(rgba(with_alpha(loss_hex, 0x88)))
+          .p(px(22.0))
+          .flex()
+          .flex_col()
+          .items_center()
+          .gap(px(12.0))
+          .child(
+            div()
+              .px(px(12.0))
+              .py(px(4.0))
+              .rounded_full()
+              .bg(rgba(with_alpha(loss_hex, 0x1E)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::EXTRA_BOLD)
+              .text_color(rgb(loss_hex))
+              .child("SIGNAL LOST"),
+          )
+          .child(
+            div()
+              .w(px(92.0))
+              .h(px(92.0))
+              .rounded_full()
+              .border_2()
+              .border_color(rgba(with_alpha(loss_hex, 0x55)))
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(
+                div()
+                  .font_family(MONO_FONT)
+                  .text_size(px(38.0))
+                  .line_height(px(40.0))
+                  .font_weight(FontWeight::EXTRA_BOLD)
+                  .text_color(rgb(palette.foreground))
+                  .child(state.secret.to_string()),
+              ),
+          )
+          .child(
+            div()
+              .text_sm()
+              .text_color(rgb(palette.muted))
+              .mb(px(4.0))
+              .child(format!("Out of tries — the number was {}.", state.secret)),
+          )
+          .child(
+            div()
+              .w_full()
+              .grid()
+              .grid_cols(2)
+              .gap(px(10.0))
+              .child(
+                div()
+                  .id("loss-replay")
+                  .h(px(44.0))
+                  .px(px(10.0))
+                  .rounded(px(12.0))
+                  .bg(rgb(loss_hex))
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(rgb(palette.background))
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .whitespace_nowrap()
+                  .cursor_pointer()
+                  .child("New Scan")
+                  .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
+              )
+              .child(
+                div()
+                  .id("loss-menu")
+                  .h(px(44.0))
+                  .px(px(10.0))
+                  .rounded(px(12.0))
+                  .border_1()
+                  .border_color(rgba(border_strong(palette.accent)))
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .text_color(rgb(palette.foreground))
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .whitespace_nowrap()
+                  .cursor_pointer()
+                  .child("Change Difficulty")
+                  .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
+              ),
+          ),
+      )
+      .into_any_element()
+  }
 }
 
 // Top safe-area inset (status bar / notch) in logical pixels.
@@ -1402,7 +1551,7 @@ impl Render for MobileGuessGame {
         .as_ref()
         .is_some_and(|t| matches!(t.target, Screen::Difficulty));
     let animate = radar_visible
-      || matches!(&self.screen, Screen::Playing { state, .. } if state.won());
+      || matches!(&self.screen, Screen::Playing { state, .. } if state.won() || state.lost());
     let waiting_for_insets = self.waiting_for_insets();
     if (animate || waiting_for_insets) && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {

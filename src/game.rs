@@ -6,6 +6,7 @@ pub enum Level {
   Easy,
   Medium,
   Hard,
+  Extreme,
 }
 
 impl Level {
@@ -18,23 +19,26 @@ impl Level {
       Level::Easy => 10,
       Level::Medium => 50,
       Level::Hard => 100,
+      Level::Extreme => 250,
     }
   }
 
-  pub fn difficulty_meta(self) -> (&'static str, &'static str) {
+  // Wrong guesses allowed before the round is lost. None means unlimited.
+  pub fn max_attempts(self) -> Option<usize> {
     match self {
-      Level::Easy => (
-        "1 – 10 · 10 Options",
-        "Numbers 1–10 · Used buttons block after each guess",
-      ),
-      Level::Medium => (
-        "1 – 50 · 10 Random",
-        "10 fresh random options every guess · 1 target",
-      ),
-      Level::Hard => (
-        "1 – 100 · 20 Random",
-        "20 fresh random options every guess · 1 target",
-      ),
+      Level::Easy => None,
+      Level::Medium => Some(10),
+      Level::Hard => Some(10),
+      Level::Extreme => Some(5),
+    }
+  }
+
+  pub fn difficulty_meta(self) -> &'static str {
+    match self {
+      Level::Easy => "1 – 10 · Unlimited",
+      Level::Medium => "1 – 50 · 10 tries",
+      Level::Hard => "1 – 100 · 10 tries",
+      Level::Extreme => "1 – 250 · 5 tries",
     }
   }
 
@@ -43,6 +47,7 @@ impl Level {
       Level::Easy => "EASY · 1–10",
       Level::Medium => "MEDIUM · 1–50",
       Level::Hard => "HARD · 1–100",
+      Level::Extreme => "EXTREME · 1–250",
     }
   }
 }
@@ -52,7 +57,7 @@ pub struct Mode {
   pub level: Level,
 }
 
-pub const MODES: [Mode; 3] = [
+pub const MODES: [Mode; 4] = [
   Mode {
     name: "Easy",
     level: Level::Easy,
@@ -65,6 +70,10 @@ pub const MODES: [Mode; 3] = [
     name: "Hard",
     level: Level::Hard,
   },
+  Mode {
+    name: "Extreme",
+    level: Level::Extreme,
+  },
 ];
 
 #[derive(Debug, PartialEq)]
@@ -73,6 +82,7 @@ pub enum GuessResult {
   TooHigh,
   TooLow,
   Won { attempts: usize },
+  Lost { secret: u8, attempts: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +121,7 @@ pub struct GameState {
   pub max_bound: u8,
   pub attempts: usize,
   pub guesses: Vec<u8>,
+  pub max_attempts: Option<usize>,
   buttons: Vec<u8>,
 }
 
@@ -127,6 +138,7 @@ impl GameState {
       max_bound: max,
       attempts: 0,
       guesses: Vec::new(),
+      max_attempts: level.max_attempts(),
       buttons: Vec::new(),
     };
     state.buttons = state.build_buttons();
@@ -191,7 +203,15 @@ impl GameState {
         self.max_bound = self.max_bound.min(n.saturating_sub(1));
       }
       self.buttons = self.build_buttons();
-      if n > self.secret {
+      if self
+        .max_attempts
+        .is_some_and(|limit| self.attempts >= limit)
+      {
+        GuessResult::Lost {
+          secret: self.secret,
+          attempts: self.attempts,
+        }
+      } else if n > self.secret {
         GuessResult::TooHigh
       } else {
         GuessResult::TooLow
@@ -201,6 +221,13 @@ impl GameState {
 
   pub fn won(&self) -> bool {
     self.guesses.first() == Some(&self.secret)
+  }
+
+  pub fn lost(&self) -> bool {
+    !self.won()
+      && self
+        .max_attempts
+        .is_some_and(|limit| self.attempts >= limit)
   }
 
   pub fn proximity(&self) -> Proximity {
@@ -240,8 +267,16 @@ impl GameState {
       return 100;
     }
     let total = f32::from(self.max.max(1));
-    let remaining = f32::from(self.max_bound.saturating_sub(self.min_bound).saturating_add(1)).max(1.0);
-    (((total - remaining) / total) * 100.0).round().clamp(0.0, 100.0) as u8
+    let remaining = f32::from(
+      self
+        .max_bound
+        .saturating_sub(self.min_bound)
+        .saturating_add(1),
+    )
+    .max(1.0);
+    (((total - remaining) / total) * 100.0)
+      .round()
+      .clamp(0.0, 100.0) as u8
   }
 }
 
@@ -258,10 +293,77 @@ mod tests {
       max_bound: max,
       attempts: 0,
       guesses: Vec::new(),
+      max_attempts: None,
       buttons: Vec::new(),
     };
     state.buttons = state.build_buttons();
     state
+  }
+
+  fn limited_state(secret: u8, min: u8, max: u8, limit: usize) -> GameState {
+    let mut state = state_with(secret, min, max);
+    state.max_attempts = Some(limit);
+    state
+  }
+
+  #[test]
+  fn max_attempts_per_level() {
+    assert_eq!(Level::Easy.max_attempts(), None);
+    assert_eq!(Level::Medium.max_attempts(), Some(10));
+    assert_eq!(Level::Hard.max_attempts(), Some(10));
+    assert_eq!(Level::Extreme.max_attempts(), Some(5));
+  }
+
+  #[test]
+  fn lost_on_final_wrong_guess() {
+    let mut state = limited_state(50, 1, 100, 2);
+    assert_eq!(state.guess(10), GuessResult::TooLow);
+    assert!(!state.lost());
+    assert_eq!(
+      state.guess(90),
+      GuessResult::Lost {
+        secret: 50,
+        attempts: 2
+      }
+    );
+    assert!(state.lost());
+    assert!(!state.won());
+  }
+
+  #[test]
+  fn won_on_final_try_is_a_win() {
+    let mut state = limited_state(50, 1, 100, 2);
+    assert_eq!(state.guess(10), GuessResult::TooLow);
+    assert_eq!(state.guess(50), GuessResult::Won { attempts: 2 });
+    assert!(state.won());
+    assert!(!state.lost());
+  }
+
+  #[test]
+  fn unlimited_level_never_loses() {
+    let mut state = state_with(50, 1, 100);
+    for n in 1..=100u8 {
+      let result = state.guess(n);
+      assert!(!matches!(result, GuessResult::Lost { .. }));
+    }
+    assert!(!state.lost());
+  }
+
+  #[test]
+  fn duplicate_guess_does_not_consume_try() {
+    let mut state = limited_state(50, 1, 100, 2);
+    state.guess(10);
+    state.guess(10);
+    assert_eq!(state.attempts, 1);
+    assert!(!state.lost());
+  }
+
+  #[test]
+  fn new_state_carries_level_limit() {
+    assert_eq!(GameState::new(Level::Medium).max_attempts, Some(10));
+    assert_eq!(GameState::new(Level::Hard).max_attempts, Some(10));
+    assert_eq!(GameState::new(Level::Extreme).max_attempts, Some(5));
+    assert_eq!(GameState::new(Level::Easy).max_attempts, None);
   }
 
   #[test]

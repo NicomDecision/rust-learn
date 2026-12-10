@@ -16,11 +16,17 @@ enum Screen {
     selected: usize,
   },
   Playing {
+    level: Level,
     state: GameState,
     input: String,
     message: String,
   },
   Won {
+    attempts: usize,
+  },
+  Lost {
+    level: Level,
+    secret: u8,
     attempts: usize,
   },
 }
@@ -29,6 +35,7 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
   let mut terminal = ratatui::init();
   let mut screen = match initial_level {
     Some(level) => Screen::Playing {
+      level,
       state: GameState::new(level),
       input: String::new(),
       message: "Guess a number!".into(),
@@ -125,7 +132,14 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64, confirm_quit: bool) {
       .split(chunks[5]);
       let items = MODES
         .iter()
-        .map(|mode| ListItem::new(mode.name))
+        .map(|mode| {
+          let style = if matches!(mode.level, Level::Extreme) {
+            Style::default().fg(Color::Red)
+          } else {
+            Style::default()
+          };
+          ListItem::new(mode.name).style(style)
+        })
         .collect::<Vec<_>>();
       let mut state = ListState::default().with_selected(Some(*selected));
       frame.render_stateful_widget(
@@ -140,9 +154,14 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64, confirm_quit: bool) {
       state,
       input,
       message,
+      ..
     } => {
+      let limit = match state.max_attempts {
+        Some(m) => m.to_string(),
+        None => "∞".to_string(),
+      };
       let text = format!(
-        "{message}\n\nRange: {}-{}\nAttempts: {}\nGuessed: {:?}\n\nYour guess: {input}_",
+        "{message}\n\nRange: {}-{}\nAttempts: {} / {limit}\nGuessed: {:?}\n\nYour guess: {input}_",
         state.min, state.max, state.attempts, state.guesses
       );
       frame.render_widget(
@@ -160,6 +179,17 @@ fn draw(frame: &mut Frame, screen: &Screen, tick: u64, confirm_quit: bool) {
           "You WIN in {attempts} attempts!\n\nPlay again? (y / n)"
         ))
         .block(Block::default().title("Victory!").borders(Borders::ALL)),
+        area,
+      );
+    }
+    Screen::Lost {
+      secret, attempts, ..
+    } => {
+      frame.render_widget(
+        Paragraph::new(format!(
+          "The number was {secret}\nYou used {attempts} tries.\n\nPlay again? (y = restart / n = menu)"
+        ))
+        .block(Block::default().title("OUT OF TRIES").borders(Borders::ALL)),
         area,
       );
     }
@@ -196,6 +226,7 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
       KeyCode::Enter => {
         let level = MODES[*selected].level;
         next_screen = Some(Screen::Playing {
+          level,
           state: GameState::new(level),
           input: String::new(),
           message: "Guess a number!".into(),
@@ -204,34 +235,60 @@ fn handle_key(screen: &mut Screen, code: KeyCode) -> bool {
       _ => {}
     },
     Screen::Playing {
+      level,
       state,
       input,
       message,
-    } => match code {
-      KeyCode::Char(ch) if ch.is_ascii_digit() => input.push(ch),
-      KeyCode::Backspace => {
-        input.pop();
-      }
-      KeyCode::Enter => {
-        match input.trim().parse::<u8>() {
-          Ok(n) if state.guesses.contains(&n) => *message = format!("Already guessed {n}!"),
-          Ok(n) => match state.guess(n) {
-            GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
-            GuessResult::TooHigh => *message = "Too high!".into(),
-            GuessResult::TooLow => *message = "Too low!".into(),
-            GuessResult::Won { attempts } => next_screen = Some(Screen::Won { attempts }),
-          },
-          Err(_) => *message = "Enter a number.".into(),
+    } => {
+      let level = *level;
+      let finished = state.won() || state.lost();
+      match code {
+        _ if finished => {}
+        KeyCode::Char(ch) if ch.is_ascii_digit() => input.push(ch),
+        KeyCode::Backspace => {
+          input.pop();
         }
-        input.clear();
+        KeyCode::Enter => {
+          match input.trim().parse::<u8>() {
+            Ok(n) if state.guesses.contains(&n) => *message = format!("Already guessed {n}!"),
+            Ok(n) => match state.guess(n) {
+              GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
+              GuessResult::TooHigh => *message = "Too high!".into(),
+              GuessResult::TooLow => *message = "Too low!".into(),
+              GuessResult::Won { attempts } => next_screen = Some(Screen::Won { attempts }),
+              GuessResult::Lost { secret, attempts } => {
+                next_screen = Some(Screen::Lost {
+                  level,
+                  secret,
+                  attempts,
+                })
+              }
+            },
+            Err(_) => *message = "Enter a number.".into(),
+          }
+          input.clear();
+        }
+        _ => {}
       }
-      _ => {}
-    },
+    }
     Screen::Won { .. } => match code {
       KeyCode::Char('y') | KeyCode::Enter => {
         *screen = Screen::Splash { selected: 0 };
       }
       KeyCode::Char('n') => return true,
+      _ => {}
+    },
+    Screen::Lost { level, .. } => match code {
+      KeyCode::Char('y') | KeyCode::Enter => {
+        let level = *level;
+        next_screen = Some(Screen::Playing {
+          level,
+          state: GameState::new(level),
+          input: String::new(),
+          message: "Guess a number!".into(),
+        });
+      }
+      KeyCode::Char('n') => next_screen = Some(Screen::Splash { selected: 0 }),
       _ => {}
     },
   }
@@ -247,6 +304,7 @@ mod tests {
 
   fn playing(level: Level) -> Screen {
     Screen::Playing {
+      level,
       state: GameState::new(level),
       input: String::new(),
       message: String::new(),
@@ -332,5 +390,63 @@ mod tests {
       }
       _ => panic!("game should still be in progress"),
     }
+  }
+
+  fn type_and_enter(screen: &mut Screen, n: u8) {
+    for ch in n.to_string().chars() {
+      handle_key(screen, KeyCode::Char(ch));
+    }
+    handle_key(screen, KeyCode::Enter);
+  }
+
+  // Guess distinct wrong numbers until the Medium limit of 7 is reached.
+  fn exhaust_medium() -> Screen {
+    let mut screen = playing(Level::Medium);
+    let secret = match &screen {
+      Screen::Playing { state, .. } => state.secret,
+      _ => unreachable!(),
+    };
+    let wrong = (1..=50u8).filter(|n| *n != secret).take(10);
+    for n in wrong {
+      type_and_enter(&mut screen, n);
+    }
+    screen
+  }
+
+  #[test]
+  fn exhausting_attempts_enters_lost_screen() {
+    let screen = exhaust_medium();
+    match screen {
+      Screen::Lost {
+        level,
+        secret,
+        attempts,
+      } => {
+        assert!(matches!(level, Level::Medium));
+        assert_eq!(attempts, 10);
+        assert!((1..=50).contains(&secret));
+      }
+      _ => panic!("game should be lost after 7 wrong guesses"),
+    }
+  }
+
+  #[test]
+  fn lost_y_restarts_same_level() {
+    let mut screen = exhaust_medium();
+    handle_key(&mut screen, KeyCode::Char('y'));
+    match screen {
+      Screen::Playing { level, state, .. } => {
+        assert!(matches!(level, Level::Medium));
+        assert_eq!(state.attempts, 0);
+      }
+      _ => panic!("y should restart the game"),
+    }
+  }
+
+  #[test]
+  fn lost_n_returns_to_menu() {
+    let mut screen = exhaust_medium();
+    handle_key(&mut screen, KeyCode::Char('n'));
+    assert!(matches!(screen, Screen::Splash { selected: 0 }));
   }
 }
