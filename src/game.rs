@@ -20,6 +20,31 @@ impl Level {
       Level::Hard => 100,
     }
   }
+
+  pub fn difficulty_meta(self) -> (&'static str, &'static str) {
+    match self {
+      Level::Easy => (
+        "1 – 10 · 10 Options",
+        "Numbers 1–10 · Used buttons block after each guess",
+      ),
+      Level::Medium => (
+        "1 – 50 · 10 Random",
+        "10 fresh random options every guess · 1 target",
+      ),
+      Level::Hard => (
+        "1 – 100 · 20 Random",
+        "20 fresh random options every guess · 1 target",
+      ),
+    }
+  }
+
+  pub fn pill_label(self) -> &'static str {
+    match self {
+      Level::Easy => "EASY · 1–10",
+      Level::Medium => "MEDIUM · 1–50",
+      Level::Hard => "HARD · 1–100",
+    }
+  }
 }
 
 pub struct Mode {
@@ -132,8 +157,8 @@ impl GameState {
     buttons
   }
 
-  pub fn current_buttons(&self) -> Vec<u8> {
-    self.buttons.clone()
+  pub fn current_buttons(&self) -> &[u8] {
+    &self.buttons
   }
 
   pub fn guess(&mut self, n: u8) -> GuessResult {
@@ -322,7 +347,7 @@ mod tests {
         let buttons = state.current_buttons();
         let expected = if matches!(hit, Level::Hard) { 20 } else { 10 };
         assert_eq!(buttons.len(), expected);
-        let mut sorted = buttons.clone();
+        let mut sorted = buttons.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), expected);
@@ -365,7 +390,7 @@ mod tests {
     for n in &state.guesses {
       assert!(!buttons.contains(n), "{n} must not be offered again");
     }
-    let mut sorted = buttons.clone();
+    let mut sorted = buttons.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), buttons.len());

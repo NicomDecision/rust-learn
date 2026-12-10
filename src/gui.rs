@@ -297,7 +297,7 @@ impl GuessGameApp {
 
     let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
     for (index, mode) in MODES.iter().enumerate() {
-      let (badge, desc) = difficulty_meta(mode.level);
+      let (badge, desc) = mode.level.difficulty_meta();
       let is_selected = index == selected;
       let level = mode.level;
 
@@ -445,7 +445,7 @@ impl GuessGameApp {
         .text_xs()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.accent))
-        .child(mode_pill_label(level)),
+        .child(level.pill_label()),
     );
 
     let dir_low = div()
@@ -817,7 +817,7 @@ impl GuessGameApp {
 
     let won = state.won();
     let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
-    for number in buttons {
+    for &number in buttons {
       let is_winner = won && number == state.secret;
       let disabled = won || (state.max <= 10 && state.guesses.contains(&number));
       let btn = div()
@@ -969,6 +969,7 @@ impl GuessGameApp {
 
     div()
       .id("win-modal-overlay")
+      .occlude()
       .absolute()
       .top_0()
       .right_0()
@@ -1098,6 +1099,7 @@ impl GuessGameApp {
   fn render_quit_modal(&self, palette: GuiPalette, cx: &mut Context<Self>) -> AnyElement {
     div()
       .id("quit-modal-overlay")
+      .occlude()
       .absolute()
       .top_0()
       .right_0()
@@ -1251,31 +1253,6 @@ impl Render for GuessGameApp {
 fn playing_screen(level: Level) -> Screen {
   let state = GameState::new(level);
   Screen::Playing { level, state }
-}
-
-fn difficulty_meta(level: Level) -> (&'static str, &'static str) {
-  match level {
-    Level::Easy => (
-      "1 – 10 · 10 Options",
-      "Numbers 1–10 · Used buttons block after each guess",
-    ),
-    Level::Medium => (
-      "1 – 50 · 10 Random",
-      "10 fresh random options every guess · 1 target",
-    ),
-    Level::Hard => (
-      "1 – 100 · 20 Random",
-      "20 fresh random options every guess · 1 target",
-    ),
-  }
-}
-
-fn mode_pill_label(level: Level) -> &'static str {
-  match level {
-    Level::Easy => "EASY · 1–10",
-    Level::Medium => "MEDIUM · 1–50",
-    Level::Hard => "HARD · 1–100",
-  }
 }
 
 fn key_to_easy_number(key: &str) -> Option<u8> {
