@@ -10,3 +10,4 @@ android/.gradle/
 /ios/build/
 .DS_Store
 design-ref/thermal-sonar/
+android/local.properties
