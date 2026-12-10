@@ -23,7 +23,7 @@ jobs:
       version: ${{ steps.bump.outputs.version }}
       sha: ${{ steps.commit.outputs.sha }}
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -67,7 +67,7 @@ jobs:
     needs: prepare-release
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare-release.outputs.sha }}
       - uses: ./.github/actions/setup
@@ -130,7 +130,7 @@ jobs:
     needs: prepare-release
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare-release.outputs.sha }}
       - uses: ./.github/actions/build-android
@@ -150,7 +150,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare-release.outputs.sha }}
       - uses: actions/download-artifact@v8
