@@ -72,6 +72,16 @@ rustup target add aarch64-linux-android
 cargo install cargo-ndk --locked
 ```
 
+Build, boot an emulator, install, and launch in one step:
+
+```bash
+script/run-android-emulator.sh                 # first available AVD, release build
+script/run-android-emulator.sh --debug Pixel_10_Pro
+script/run-android-emulator.sh --no-build --logs  # reuse running emulator/APK, stream logcat
+```
+
+It reuses an already-running emulator, derives the ABI from the device, and picks the AVD from `--avd`/`EMULATOR_AVD` (or the first one). `--debug` builds a debug APK; the default is release.
+
 Build the native library, then install the debug APK:
 
 ```bash

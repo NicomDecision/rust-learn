@@ -12,6 +12,9 @@ const MONO_FONT: &str = "DejaVu Sans Mono";
 const ANDROID_STATUS_BAR_FALLBACK: f32 = 24.0;
 const ANDROID_INSET_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const COIN_ROTATION_FRAMES: u16 = 120;
+// Keep the guess history row (track dots + chips) to one row so the page
+// height stays put while playing.
+const RECENT_GUESS_LIMIT: usize = 7;
 const COIN_PIXELS: [&str; 7] = [
   "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
 ];
@@ -162,99 +165,35 @@ impl MobileGuessGame {
     cx.notify();
   }
 
-  fn render_header(
-    &self,
+  fn difficulty_button(
     palette: GuiPalette,
-    dark: bool,
     cx: &mut Context<Self>,
-  ) -> impl IntoElement {
-    let in_game = matches!(self.screen, Screen::Playing { .. });
-    let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+  ) -> gpui::Stateful<gpui::Div> {
+    pill_button("menu-btn", "Difficulty", palette)
+      .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx)))
+  }
 
-    if in_game {
-      actions = actions.child(
-        div()
-          .id("menu-btn")
-          .px(px(9.0))
-          .py(px(4.0))
-          .rounded_full()
-          .border_1()
-          .border_color(rgba(border_strong(palette.accent)))
-          .text_color(rgb(palette.foreground))
-          .text_xs()
-          .font_weight(FontWeight::SEMIBOLD)
-          .whitespace_nowrap()
-          .cursor_pointer()
-          .child("Difficulty")
-          .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
-      );
-    }
-
-    actions = actions.child(
-      div()
-        .id("theme-toggle")
-        .px(px(9.0))
-        .py(px(4.0))
-        .rounded_full()
-        .border_1()
-        .border_color(rgba(border_strong(palette.accent)))
-        .text_color(rgb(palette.foreground))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .child(if dark {
-          "☀ Arctic Sonar"
-        } else {
-          "☾ Deep Abyss"
-        })
-        .on_click(cx.listener(|this, _, _, cx| {
-          let mode = if Theme::global(cx).is_dark() {
-            ThemeMode::Light
-          } else {
-            ThemeMode::Dark
-          };
-          this.theme_override = true;
-          Theme::change(mode, None, cx);
-          cx.notify();
-        })),
-    );
-
-    div()
-      .w_full()
-      .flex()
-      .items_center()
-      .justify_between()
-      .gap(px(6.0))
-      .px(px(12.0))
-      .py(px(10.0))
-      .bg(rgb(palette.surface_elevated))
-      .border_b_1()
-      .border_color(rgba(border_subtle(palette.accent)))
-      .child(
-        div()
-          .flex()
-          .items_center()
-          .gap(px(7.0))
-          .child(
-            div()
-              .w(px(8.0))
-              .h(px(8.0))
-              .rounded_full()
-              .flex_shrink_0()
-              .bg(rgb(palette.accent)),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .font_weight(FontWeight::EXTRA_BOLD)
-              .text_xs()
-              .text_color(rgb(palette.foreground))
-              .whitespace_nowrap()
-              .child("THERMAL SONAR"),
-          ),
-      )
-      .child(actions)
+  fn theme_toggle(palette: GuiPalette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    let dark = Theme::global(cx).is_dark();
+    pill_button(
+      "theme-toggle",
+      if dark {
+        "☀ Arctic Sonar"
+      } else {
+        "☾ Deep Abyss"
+      },
+      palette,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+      let mode = if Theme::global(cx).is_dark() {
+        ThemeMode::Light
+      } else {
+        ThemeMode::Dark
+      };
+      this.theme_override = true;
+      Theme::change(mode, None, cx);
+      cx.notify();
+    }))
   }
 
   fn render_menu(&self, palette: GuiPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -365,6 +304,13 @@ impl MobileGuessGame {
       .child(radar_bg)
       .child(
         div()
+          .absolute()
+          .top(px(10.0))
+          .right(px(10.0))
+          .child(Self::theme_toggle(palette, cx)),
+      )
+      .child(
+        div()
           .relative()
           .w_full()
           .max_w(px(400.0))
@@ -378,7 +324,7 @@ impl MobileGuessGame {
               .text_size(px(38.0))
               .line_height(px(38.0))
               .text_color(rgb(palette.foreground))
-              .child("GUESS"),
+              .child("THERMAL"),
           )
           .child(
             div()
@@ -388,7 +334,7 @@ impl MobileGuessGame {
               .line_height(px(38.0))
               .text_color(rgb(palette.accent))
               .mb(px(8.0))
-              .child("GAME"),
+              .child("SONAR"),
           )
           .child(
             div()
@@ -572,6 +518,23 @@ impl MobileGuessGame {
       .child(pulse_ring)
       .child(dir_high);
 
+    let feedback_line = div().w_full().flex().justify_center().child(
+      div()
+        .text_center()
+        .font_family(MONO_FONT)
+        .text_xs()
+        .text_color(rgb(palette.muted))
+        .child(message.to_string()),
+    );
+
+    let controls = div()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_between()
+      .child(Self::difficulty_button(palette, cx))
+      .child(Self::theme_toggle(palette, cx));
+
     let numberline_card = self.render_numberline(palette, state);
     let candidates_panel = self.render_candidates_panel(palette, state, cx);
 
@@ -593,8 +556,10 @@ impl MobileGuessGame {
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .child(controls)
             .child(mode_pill)
             .child(proximity_zone)
+            .child(feedback_line)
             .child(numberline_card)
             .child(candidates_panel),
         ),
@@ -618,6 +583,7 @@ impl MobileGuessGame {
     let dots: Vec<(f32, u32, bool)> = state
       .guesses
       .iter()
+      .take(RECENT_GUESS_LIMIT)
       .rev()
       .map(|&g| {
         let pos = f32::from(g.saturating_sub(1)) / denom;
@@ -701,7 +667,20 @@ impl MobileGuessGame {
           .child("Your picks land here"),
       );
     } else {
-      for &g in state.guesses.iter().rev() {
+      if state.guesses.len() > RECENT_GUESS_LIMIT {
+        chips = chips.child(
+          div()
+            .text_xs()
+            .text_color(rgb(palette.muted))
+            .child("…"),
+        );
+      }
+      for &g in state
+        .guesses
+        .iter()
+        .take(RECENT_GUESS_LIMIT)
+        .rev()
+      {
         let dir = state.direction_of(g);
         let (arrow, color, is_win) = match dir {
           GuessDirection::Low => ("▲", palette.cold, false),
@@ -1261,13 +1240,13 @@ impl Render for MobileGuessGame {
       .text_color(rgb(palette.foreground))
       .child(
         div()
+          .flex_1()
           .w_full()
-          .h(px(status_bar_inset()))
-          .bg(rgb(palette.surface_elevated))
-          .flex_shrink_0(),
-      )
-      .child(self.render_header(palette, dark, cx))
-      .child(body);
+          .flex()
+          .flex_col()
+          .pt(px(status_bar_inset() + 8.0))
+          .child(body),
+      );
 
     if let Some(celebration) = &self.celebration {
       app = app.child(Self::coin_overlay(celebration.frame, dark));
@@ -1299,6 +1278,26 @@ fn mode_pill_label(level: Level) -> &'static str {
     Level::Medium => "MEDIUM · 1–50",
     Level::Hard => "HARD · 1–100",
   }
+}
+
+fn pill_button(
+  id: &'static str,
+  label: &'static str,
+  palette: GuiPalette,
+) -> gpui::Stateful<gpui::Div> {
+  div()
+    .id(id)
+    .px(px(12.0))
+    .py(px(6.0))
+    .rounded_full()
+    .border_1()
+    .border_color(rgba(border_strong(palette.accent)))
+    .text_color(rgb(palette.foreground))
+    .text_xs()
+    .font_weight(FontWeight::SEMIBOLD)
+    .whitespace_nowrap()
+    .cursor_pointer()
+    .child(label)
 }
 
 fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
