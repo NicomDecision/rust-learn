@@ -16,7 +16,7 @@ jobs:
 
   prepare-release:
     needs: test
-    runs-on: blacksmith-1vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       contents: write
     outputs:
@@ -65,7 +65,7 @@ jobs:
 
   build-linux:
     needs: prepare-release
-    runs-on: blacksmith-1vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v6
         with:
@@ -82,7 +82,7 @@ jobs:
 
   build-macos:
     needs: prepare-release
-    runs-on: blacksmith-2vcpu-macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v6
         with:
@@ -100,7 +100,7 @@ jobs:
 
   build-ios:
     needs: prepare-release
-    runs-on: blacksmith-2vcpu-macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v6
         with:
@@ -114,7 +114,7 @@ jobs:
 
   build-ios-simulator:
     needs: prepare-release
-    runs-on: blacksmith-2vcpu-macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v6
         with:
@@ -128,7 +128,7 @@ jobs:
 
   build-android:
     needs: prepare-release
-    runs-on: blacksmith-1vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v6
         with:
@@ -146,7 +146,7 @@ jobs:
 
   publish-release:
     needs: [prepare-release, build-linux, build-macos, build-ios, build-ios-simulator, build-android]
-    runs-on: blacksmith-1vcpu-ubuntu-2604
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     permissions:
       contents: write
     steps:
