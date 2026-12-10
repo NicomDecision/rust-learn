@@ -146,7 +146,15 @@ impl MobileGuessGame {
       message,
     };
     self.celebration = None;
-    self.begin_transition(target, cx);
+    // Replaying from the win modal refreshes the play screen in place; only a
+    // move from the difficulty menu needs the radar morph.
+    if matches!(self.screen, Screen::Playing { .. }) {
+      self.transition = None;
+      self.screen = target;
+      cx.notify();
+    } else {
+      self.begin_transition(target, cx);
+    }
   }
 
   // Swap screens, morphing the sonar ring between them. A tap that arrives
@@ -877,10 +885,19 @@ impl MobileGuessGame {
     let left_frac = f32::from(min_b.saturating_sub(1)) / denom;
     let right_frac = f32::from(max_b.saturating_sub(1)) / denom;
 
+    // When older guesses are dropped, the "…" marker takes one slot so the
+    // history still fits on a single row and the page height stays put.
+    let truncated = state.guesses.len() > RECENT_GUESS_LIMIT;
+    let shown = if truncated {
+      RECENT_GUESS_LIMIT - 1
+    } else {
+      RECENT_GUESS_LIMIT
+    };
+
     let dots: Vec<(f32, u32, bool)> = state
       .guesses
       .iter()
-      .take(RECENT_GUESS_LIMIT)
+      .take(shown)
       .rev()
       .map(|&g| {
         let pos = f32::from(g.saturating_sub(1)) / denom;
@@ -964,7 +981,7 @@ impl MobileGuessGame {
           .child("Your picks land here"),
       );
     } else {
-      if state.guesses.len() > RECENT_GUESS_LIMIT {
+      if truncated {
         chips = chips.child(
           div()
             .text_xs()
@@ -972,12 +989,7 @@ impl MobileGuessGame {
             .child("…"),
         );
       }
-      for &g in state
-        .guesses
-        .iter()
-        .take(RECENT_GUESS_LIMIT)
-        .rev()
-      {
+      for &g in state.guesses.iter().take(shown).rev() {
         let dir = state.direction_of(g);
         let (arrow, color, is_win) = match dir {
           GuessDirection::Low => ("▲", palette.cold, false),
