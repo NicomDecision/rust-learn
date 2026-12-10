@@ -152,9 +152,24 @@ private final class GPUIEmbeddedView: UIView {
         }
     }
 
-    func drawFrame() {
+    @discardableResult
+    func drawFrame() -> Bool {
         gpui_ios_request_frame(gpuiWindow)
     }
+
+    func setFrameWaker(
+        _ waker: (@convention(c) (UnsafeMutableRawPointer?) -> Void)?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        gpui_ios_set_frame_waker(gpuiWindow, waker, context)
+    }
+}
+
+/// C callback GPUI invokes on the main thread when it wants frames again.
+private func gpuiFrameWaker(_ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let controller = Unmanaged<GameViewController>.fromOpaque(context).takeUnretainedValue()
+    controller.resumeRendering()
 }
 
 private final class GameViewController: UIViewController {
@@ -285,16 +300,31 @@ private final class GameViewController: UIViewController {
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
+        displayLink?.isPaused = false
+        gameView.setFrameWaker(gpuiFrameWaker, context: Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    fileprivate func resumeRendering() {
+        guard hasAppeared, gameView != nil else { return }
+        if displayLink == nil {
+            startRendering()
+        } else {
+            displayLink?.isPaused = false
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         hasAppeared = false
+        gameView?.setFrameWaker(nil, context: nil)
         displayLink?.invalidate()
         displayLink = nil
         super.viewWillDisappear(animated)
     }
 
     @objc private func renderFrame() {
-        gameView?.drawFrame()
+        guard let gameView else { return }
+        if !gameView.drawFrame() {
+            displayLink?.isPaused = true
+        }
     }
 }
