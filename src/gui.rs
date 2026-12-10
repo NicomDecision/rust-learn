@@ -1,4 +1,4 @@
-use crate::game::{GameState, GuessDirection, GuessResult, Level, MODES, Proximity};
+use crate::game::{GameState, GuessDirection, Level, MODES};
 #[path = "gui_theme.rs"]
 mod gui_theme;
 use gpui_kit::{
@@ -32,7 +32,6 @@ enum Screen {
   Playing {
     level: Level,
     state: GameState,
-    message: String,
   },
 }
 
@@ -77,7 +76,7 @@ impl GuessGameApp {
   }
 
   fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
-    let Screen::Playing { state, message, .. } = &mut self.screen else {
+    let Screen::Playing { state, .. } = &mut self.screen else {
       return;
     };
     if state.won() {
@@ -87,25 +86,7 @@ impl GuessGameApp {
       return;
     }
 
-    match state.guess(number) {
-      GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
-      GuessResult::Won { .. } => {
-        *message = format!("Target locked! Frequency {number} confirmed.");
-      }
-      GuessResult::TooLow | GuessResult::TooHigh => {
-        let dir = if number < state.secret {
-          "TOO LOW ▲"
-        } else {
-          "TOO HIGH ▼"
-        };
-        let suffix = match state.proximity() {
-          Proximity::Hot => "Scorching close!",
-          Proximity::Warm => "Warm echo detected.",
-          _ => "Distant signal.",
-        };
-        *message = format!("{number} is {dir} — {suffix}");
-      }
-    }
+    state.guess(number);
     cx.notify();
   }
 
@@ -444,7 +425,6 @@ impl GuessGameApp {
     palette: GuiPalette,
     level: Level,
     state: &GameState,
-    message: &str,
     cx: &mut Context<Self>,
   ) -> AnyElement {
     let proximity = state.proximity();
@@ -1233,11 +1213,7 @@ impl Render for GuessGameApp {
 
     let body = match &self.screen {
       Screen::Menu { selected } => self.render_menu(palette, *selected, cx),
-      Screen::Playing {
-        level,
-        state,
-        message,
-      } => self.render_playing(palette, *level, state, message, cx),
+      Screen::Playing { level, state } => self.render_playing(palette, *level, state, cx),
     };
 
     let win_modal =
@@ -1274,16 +1250,7 @@ impl Render for GuessGameApp {
 
 fn playing_screen(level: Level) -> Screen {
   let state = GameState::new(level);
-  let message = match level {
-    Level::Easy => "Pick one of the 10 numbers below.".to_string(),
-    Level::Medium => "One of these 10 random numbers in 1–50 is the target.".to_string(),
-    Level::Hard => "One of these 20 random numbers in 1–100 is the target.".to_string(),
-  };
-  Screen::Playing {
-    level,
-    state,
-    message,
-  }
+  Screen::Playing { level, state }
 }
 
 fn difficulty_meta(level: Level) -> (&'static str, &'static str) {
