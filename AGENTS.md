@@ -95,5 +95,5 @@ ios/                 # XcodeGen + UIKit host
 - Android back gesture requires a second back swipe within 2 seconds to exit (API 34+).
 - iOS build/package requires macOS + Xcode 15+. `ios/project.yml` runs `cargo build` as a pre-build step for device and simulator. Linux CI only cross-checks `aarch64-apple-ios` without `os-logging`.
 - Mobile UI follows the system theme until the user toggles it. Animations are skipped when `reduce_motion` is enabled.
-- CI: `.github/workflows/test.yml` runs desktop tests, mobile tests, iOS cross-check, APK build, and unsigned IPA build. PR runs cancel superseded runs. `release.yml` calls tests with `skip-mobile-builds`, bumps the patch version, tags, builds Linux/macOS/APK/IPA artifacts, and publishes the release.
+- CI: `.github/workflows/test.yml` runs desktop tests, mobile tests, iOS cross-check, APK build, and unsigned IPA build. PR runs cancel superseded runs. `release.yml` calls tests with `skip-mobile-builds`, bumps the patch version, builds Linux/macOS/APK/IPA artifacts, then creates the tag and publishes the release only after all builds succeed.
 - Version bumps are automated in `release.yml`; do not bump `Cargo.toml` version by hand on `main`.
