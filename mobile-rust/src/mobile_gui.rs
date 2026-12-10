@@ -1,8 +1,8 @@
 use crate::game::{GameState, GuessDirection, GuessResult, Level, MODES, Proximity};
 use crate::gui_theme::{GuiPalette, accent_soft, border_strong, border_subtle, with_alpha};
 use gpui::{
-  BorderStyle, Bounds, Context, Edges, FontWeight, Hsla, PathBuilder, Render, Window, canvas, div,
-  fill, point, prelude::*, px, quad, rgb, rgba, size,
+  AnimationExt, BorderStyle, Bounds, Context, Edges, FontWeight, Hsla, PathBuilder, Render,
+  Window, canvas, div, fill, point, prelude::*, px, quad, rgb, rgba, size,
 };
 use gpui_kit::component::theme::{Theme, ThemeMode};
 
@@ -15,6 +15,14 @@ const COIN_ROTATION_FRAMES: u16 = 120;
 // Keep the guess history row (track dots + chips) to one row so the page
 // height stays put while playing.
 const RECENT_GUESS_LIMIT: usize = 7;
+const TRANSITION_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
+// Playing-screen layout metrics (kept in sync with render_playing/pill_button)
+// so the morphing ring lands exactly on the real guess ring.
+const GAME_RING_SIZE: f32 = 206.0;
+const PLAY_TOP_PAD: f32 = 12.0;
+const PILL_HEIGHT: f32 = 28.0;
+const MODE_PILL_HEIGHT: f32 = 22.0;
+const CONTENT_GAP: f32 = 12.0;
 const COIN_PIXELS: [&str; 7] = [
   "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
 ];
@@ -37,8 +45,21 @@ enum Screen {
   },
 }
 
+#[derive(Clone, Copy)]
+enum ScreenFade {
+  None,
+  Out,
+  In,
+}
+
+struct Transition {
+  started: std::time::Instant,
+  target: Screen,
+}
+
 pub struct MobileGuessGame {
   screen: Screen,
+  transition: Option<Transition>,
   tick: u64,
   celebration: Option<CoinCelebration>,
   theme_override: bool,
@@ -64,6 +85,7 @@ impl MobileGuessGame {
 
     let this = Self {
       screen: Screen::Difficulty,
+      transition: None,
       tick: 0,
       celebration: None,
       theme_override: false,
@@ -118,22 +140,48 @@ impl MobileGuessGame {
       Level::Medium => "One of these 10 random numbers in 1–50 is the target.".to_string(),
       Level::Hard => "One of these 20 random numbers in 1–100 is the target.".to_string(),
     };
-    self.screen = Screen::Playing {
+    let target = Screen::Playing {
       level,
       state,
       message,
     };
     self.celebration = None;
+    self.begin_transition(target, cx);
+  }
+
+  // Swap screens, morphing the sonar ring between them. A tap that arrives
+  // mid-morph just completes it and is swallowed.
+  fn begin_transition(&mut self, target: Screen, cx: &mut Context<Self>) {
+    if cx.reduce_motion() {
+      self.screen = target;
+    } else if self.transition.is_some() {
+      self.finish_transition(cx);
+    } else {
+      self.transition = Some(Transition {
+        started: std::time::Instant::now(),
+        target,
+      });
+    }
     cx.notify();
+  }
+
+  fn finish_transition(&mut self, cx: &mut Context<Self>) {
+    if let Some(trans) = self.transition.take() {
+      self.screen = trans.target;
+      cx.notify();
+    }
   }
 
   fn show_menu(&mut self, cx: &mut Context<Self>) {
-    self.screen = Screen::Difficulty;
     self.celebration = None;
-    cx.notify();
+    self.begin_transition(Screen::Difficulty, cx);
   }
 
   fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
+    if self.transition.is_some() {
+      self.finish_transition(cx);
+      return;
+    }
     self.celebration = None;
     if let Screen::Playing { state, message, .. } = &mut self.screen {
       if state.won() {
@@ -196,7 +244,224 @@ impl MobileGuessGame {
     }))
   }
 
-  fn render_menu(&self, palette: GuiPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
+  fn render_transition(
+    &self,
+    trans: &Transition,
+    w: f32,
+    h: f32,
+    palette: GuiPalette,
+    cx: &mut Context<Self>,
+  ) -> gpui::AnyElement {
+    let to_game = matches!(trans.target, Screen::Playing { .. });
+
+    // Radar geometry (mirrors the menu canvas) and the playing screen's ring
+    // slot (mirrors render_playing paddings). Every radar element collapses
+    // onto the ring slot, or expands out of it on the way back.
+    let min_dim = w.min(h);
+    let radar_r = min_dim * 0.46;
+    let ring_r = GAME_RING_SIZE * 0.5;
+    let center_x = w * 0.5;
+    let radar_cy = h * 0.5;
+    let slot_y = PLAY_TOP_PAD + PILL_HEIGHT + CONTENT_GAP + MODE_PILL_HEIGHT + CONTENT_GAP;
+    let ring_cy = slot_y + ring_r;
+    let (from_cy, to_cy) = if to_game {
+      (radar_cy, ring_cy)
+    } else {
+      (ring_cy, radar_cy)
+    };
+
+    // 0x38 is the faint radar stroke; 0xE6 the lit guess-ring stroke.
+    const RADAR_ALPHA: u8 = 0x38;
+    const RING_ALPHA: u8 = 0xE6;
+
+    let sweep_angle = (self.tick as f32 * 0.025) % std::f32::consts::TAU;
+    let sweep_color: Hsla = rgba(with_alpha(palette.accent, 0x24)).into();
+
+    let mut radar_layer = div().absolute().top_0().left_0().w_full().h_full();
+
+    // Three concentric rings converge onto one. The outer one thickens and
+    // brightens into the guess ring; the inner two merge and fade into it.
+    for (index, scale) in [1.0_f32, 0.68, 0.35].into_iter().enumerate() {
+      let outer = index == 0;
+      let (from_r, to_r) = if to_game {
+        (radar_r * scale, ring_r)
+      } else {
+        (ring_r, radar_r * scale)
+      };
+      let (from_alpha, to_alpha) = match (outer, to_game) {
+        (true, true) => (RADAR_ALPHA, RING_ALPHA),
+        (true, false) => (RING_ALPHA, RADAR_ALPHA),
+        (false, true) => (RADAR_ALPHA, 0),
+        (false, false) => (0, RADAR_ALPHA),
+      };
+      let (from_bw, to_bw) = match (outer, to_game) {
+        (true, true) => (1.0, 3.0),
+        (true, false) => (3.0, 1.0),
+        _ => (1.0, 1.0),
+      };
+      let id = ["trans-ring-0", "trans-ring-1", "trans-ring-2"][index];
+
+      radar_layer = radar_layer.child(
+        div()
+          .absolute()
+          .left(px(center_x - from_r))
+          .top(px(from_cy - from_r))
+          .w(px(from_r * 2.0))
+          .h(px(from_r * 2.0))
+          .rounded_full()
+          .border(px(from_bw))
+          .border_color(rgba(with_alpha(palette.accent, from_alpha)))
+          .with_animation(id, full_anim(), move |el, d| {
+            let r = from_r + (to_r - from_r) * d;
+            let alpha = from_alpha as f32 + (to_alpha as f32 - from_alpha as f32) * d;
+            let bw = from_bw + (to_bw - from_bw) * d;
+            el.left(px(center_x - r))
+              .top(px(from_cy + (to_cy - from_cy) * d - r))
+              .w(px(r * 2.0))
+              .h(px(r * 2.0))
+              .border(px(bw))
+              .border_color(rgba(with_alpha(palette.accent, alpha as u8)))
+          }),
+      );
+    }
+
+    // The crosshair contracts into the center (and grows back on the reverse).
+    let (len_from, len_to) = if to_game { (1.0, 0.0) } else { (0.0, 1.0) };
+    let (cross_from, cross_to) = if to_game {
+      (RADAR_ALPHA, 0)
+    } else {
+      (0, RADAR_ALPHA)
+    };
+    let cross_color = rgba(with_alpha(palette.accent, cross_from));
+
+    let h_line = div()
+      .absolute()
+      .left(px(center_x - w * len_from * 0.5))
+      .top(px(from_cy - 0.5))
+      .w(px(w * len_from))
+      .h(px(1.0))
+      .bg(cross_color)
+      .with_animation("trans-cross-h", full_anim(), move |el, d| {
+        let len = len_from + (len_to - len_from) * d;
+        let alpha = cross_from as f32 + (cross_to as f32 - cross_from as f32) * d;
+        el.left(px(center_x - w * len * 0.5))
+          .top(px(from_cy + (to_cy - from_cy) * d - 0.5))
+          .w(px(w * len))
+          .bg(rgba(with_alpha(palette.accent, alpha as u8)))
+      });
+
+    let v_line = div()
+      .absolute()
+      .left(px(center_x - 0.5))
+      .top(px(from_cy - h * len_from * 0.5))
+      .w(px(1.0))
+      .h(px(h * len_from))
+      .bg(cross_color)
+      .with_animation("trans-cross-v", full_anim(), move |el, d| {
+        let len = len_from + (len_to - len_from) * d;
+        let alpha = cross_from as f32 + (cross_to as f32 - cross_from as f32) * d;
+        el.left(px(center_x - 0.5))
+          .top(px(from_cy + (to_cy - from_cy) * d - h * len * 0.5))
+          .h(px(h * len))
+          .bg(rgba(with_alpha(palette.accent, alpha as u8)))
+      });
+
+    // The rotating sweep shrinks with the radar, then hands over to the ring.
+    let (side_from, side_to) = if to_game {
+      (radar_r * 2.0, GAME_RING_SIZE)
+    } else {
+      (GAME_RING_SIZE, radar_r * 2.0)
+    };
+    let sweep = canvas(
+      |_, _, _| {},
+      move |bounds, _, window, _| {
+        let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+        let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+        let r = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5;
+        if r <= 0.0 {
+          return;
+        }
+        let mut path = PathBuilder::fill();
+        path.move_to(point(px(cx), px(cy)));
+        let steps = 18;
+        for i in 0..=steps {
+          let a = sweep_angle + (i as f32 / steps as f32) * 0.65;
+          path.line_to(point(px(cx + r * a.cos()), px(cy + r * a.sin())));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+          window.paint_path(path, sweep_color);
+        }
+      },
+    )
+    .absolute()
+    .left(px(center_x - side_from * 0.5))
+    .top(px(from_cy - side_from * 0.5))
+    .w(px(side_from))
+    .h(px(side_from))
+    .with_animation("trans-sweep", full_anim(), move |el, d| {
+      let side = side_from + (side_to - side_from) * d;
+      let cy = from_cy + (to_cy - from_cy) * d;
+      let opacity = if to_game {
+        (1.0 - (d - 0.6) / 0.4).clamp(0.0, 1.0)
+      } else {
+        (d / 0.4).clamp(0.0, 1.0)
+      };
+      el.left(px(center_x - side * 0.5))
+        .top(px(cy - side * 0.5))
+        .w(px(side))
+        .h(px(side))
+        .opacity(opacity)
+    });
+
+    radar_layer = radar_layer.child(h_line).child(v_line).child(sweep);
+
+    let source: gpui::AnyElement = match &self.screen {
+      Screen::Difficulty => self.render_menu(palette, cx, ScreenFade::Out),
+      Screen::Playing {
+        level,
+        state,
+        message,
+      } => self.render_playing(palette, *level, state, message, cx, ScreenFade::Out),
+    };
+    let destination: gpui::AnyElement = match &trans.target {
+      Screen::Difficulty => self.render_menu(palette, cx, ScreenFade::In),
+      Screen::Playing {
+        level,
+        state,
+        message,
+      } => self.render_playing(palette, *level, state, message, cx, ScreenFade::In),
+    };
+
+    div()
+      .relative()
+      .flex_1()
+      .w_full()
+      .overflow_hidden()
+      .flex()
+      .flex_col()
+      .child(radar_layer)
+      .child(source)
+      .child(
+        div()
+          .absolute()
+          .top_0()
+          .right_0()
+          .bottom_0()
+          .left_0()
+          .flex()
+          .flex_col()
+          .child(destination),
+      )
+      .into_any_element()
+  }
+
+  fn render_menu(
+    &self,
+    palette: GuiPalette,
+    cx: &mut Context<Self>,
+    fade: ScreenFade,
+  ) -> gpui::AnyElement {
     let sweep_angle = (self.tick as f32 * 0.025) % std::f32::consts::TAU;
     let stroke_color: Hsla = rgba(with_alpha(palette.accent, 0x38)).into();
     let sweep_color: Hsla = rgba(with_alpha(palette.accent, 0x24)).into();
@@ -241,6 +506,10 @@ impl MobileGuessGame {
     .absolute()
     .top_0()
     .left_0();
+
+    // While morphing, the transition overlay owns the radar, so the steady
+    // canvas is skipped to avoid drawing it twice.
+    let radar = matches!(fade, ScreenFade::None).then(|| radar_bg.into_any_element());
 
     let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
     for (index, mode) in MODES.iter().enumerate() {
@@ -291,6 +560,75 @@ impl MobileGuessGame {
       );
     }
 
+    let toggle = div()
+      .absolute()
+      .top(px(10.0))
+      .right(px(10.0))
+      .child(Self::theme_toggle(palette, cx));
+    let toggle = match fade {
+      ScreenFade::None => toggle.into_any_element(),
+      ScreenFade::Out => toggle
+        .with_animation("menu-toggle-out", content_out_anim(), |el, d| el.opacity(1.0 - d))
+        .into_any_element(),
+      ScreenFade::In => toggle
+        .with_animation("menu-toggle-in", content_in_anim(), |el, d| el.opacity(d))
+        .into_any_element(),
+    };
+
+    let content = div()
+      .relative()
+      .w_full()
+      .max_w(px(400.0))
+      .flex()
+      .flex_col()
+      .items_center()
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_size(px(38.0))
+          .line_height(px(38.0))
+          .text_color(rgb(palette.foreground))
+          .child("THERMAL"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .font_weight(FontWeight::EXTRA_BOLD)
+          .text_size(px(38.0))
+          .line_height(px(38.0))
+          .text_color(rgb(palette.accent))
+          .mb(px(8.0))
+          .child("SONAR"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_xs()
+          .text_color(rgb(palette.muted))
+          .mb(px(20.0))
+          .child("ACOUSTIC CANDIDATE LOCATOR"),
+      )
+      .child(
+        div()
+          .font_family(MONO_FONT)
+          .text_xs()
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.accent))
+          .mb(px(12.0))
+          .child("— SELECT SECTOR DENSITY —"),
+      )
+      .child(cards);
+    let content = match fade {
+      ScreenFade::None => content.into_any_element(),
+      ScreenFade::Out => content
+        .with_animation("menu-content-out", content_out_anim(), |el, d| el.opacity(1.0 - d))
+        .into_any_element(),
+      ScreenFade::In => content
+        .with_animation("menu-content-in", content_in_anim(), |el, d| el.opacity(d))
+        .into_any_element(),
+    };
+
     div()
       .relative()
       .flex_1()
@@ -301,60 +639,9 @@ impl MobileGuessGame {
       .justify_center()
       .px(px(16.0))
       .py(px(20.0))
-      .child(radar_bg)
-      .child(
-        div()
-          .absolute()
-          .top(px(10.0))
-          .right(px(10.0))
-          .child(Self::theme_toggle(palette, cx)),
-      )
-      .child(
-        div()
-          .relative()
-          .w_full()
-          .max_w(px(400.0))
-          .flex()
-          .flex_col()
-          .items_center()
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .font_weight(FontWeight::EXTRA_BOLD)
-              .text_size(px(38.0))
-              .line_height(px(38.0))
-              .text_color(rgb(palette.foreground))
-              .child("THERMAL"),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .font_weight(FontWeight::EXTRA_BOLD)
-              .text_size(px(38.0))
-              .line_height(px(38.0))
-              .text_color(rgb(palette.accent))
-              .mb(px(8.0))
-              .child("SONAR"),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .text_xs()
-              .text_color(rgb(palette.muted))
-              .mb(px(20.0))
-              .child("ACOUSTIC CANDIDATE LOCATOR"),
-          )
-          .child(
-            div()
-              .font_family(MONO_FONT)
-              .text_xs()
-              .font_weight(FontWeight::BOLD)
-              .text_color(rgb(palette.accent))
-              .mb(px(12.0))
-              .child("— SELECT SECTOR DENSITY —"),
-          )
-          .child(cards),
-      )
+      .children(radar)
+      .child(toggle)
+      .child(content)
       .into_any_element()
   }
 
@@ -365,6 +652,7 @@ impl MobileGuessGame {
     state: &GameState,
     message: &str,
     cx: &mut Context<Self>,
+    fade: ScreenFade,
   ) -> gpui::AnyElement {
     let proximity = state.proximity();
     let prox_color = palette.proximity_color(proximity);
@@ -376,6 +664,7 @@ impl MobileGuessGame {
       div()
         .px(px(12.0))
         .py(px(3.0))
+        .h(px(MODE_PILL_HEIGHT))
         .rounded_full()
         .bg(rgba(accent_soft(palette.accent)))
         .border_1()
@@ -432,8 +721,8 @@ impl MobileGuessGame {
       );
 
     let pulse_ring = div()
-      .w(px(206.0))
-      .h(px(206.0))
+      .w(px(GAME_RING_SIZE))
+      .h(px(GAME_RING_SIZE))
       .rounded_full()
       .border_3()
       .border_color(rgb(prox_color))
@@ -547,7 +836,7 @@ impl MobileGuessGame {
         .flex_col()
         .items_center()
         .px(px(14.0))
-        .py(px(12.0))
+        .py(px(PLAY_TOP_PAD))
         .pb(px(16.0 + bottom_inset()))
         .child(
           div()
@@ -555,7 +844,7 @@ impl MobileGuessGame {
             .max_w(px(420.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(CONTENT_GAP))
             .child(controls)
             .child(mode_pill)
             .child(proximity_zone)
@@ -569,7 +858,15 @@ impl MobileGuessGame {
       page = page.child(self.render_win_modal(palette, level, state, cx));
     }
 
-    page.into_any_element()
+    match fade {
+      ScreenFade::None => page.into_any_element(),
+      ScreenFade::Out => page
+        .with_animation("play-out", content_out_anim(), |el, d| el.opacity(1.0 - d))
+        .into_any_element(),
+      ScreenFade::In => page
+        .with_animation("play-in", content_in_anim(), |el, d| el.opacity(d))
+        .into_any_element(),
+    }
   }
 
   fn render_numberline(&self, palette: GuiPalette, state: &GameState) -> gpui::AnyElement {
@@ -1181,10 +1478,13 @@ impl MobileGuessGame {
 
 impl Render for MobileGuessGame {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let animate = match &self.screen {
-      Screen::Difficulty => true,
-      Screen::Playing { state, .. } => state.won(),
-    };
+    let radar_visible = matches!(self.screen, Screen::Difficulty)
+      || self
+        .transition
+        .as_ref()
+        .is_some_and(|t| matches!(t.target, Screen::Difficulty));
+    let animate = radar_visible
+      || matches!(&self.screen, Screen::Playing { state, .. } if state.won());
     let waiting_for_insets = self.waiting_for_insets();
     if (animate || waiting_for_insets) && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {
@@ -1222,14 +1522,39 @@ impl Render for MobileGuessGame {
       navigation_bar_color: None,
     });
 
-    let body = match &self.screen {
-      Screen::Difficulty => self.render_menu(palette, cx),
-      Screen::Playing {
-        level,
-        state,
-        message,
-      } => self.render_playing(palette, *level, state, message, cx),
+    let top_pad = status_bar_inset() + 8.0;
+    let viewport = window.viewport_size();
+    let body = match &self.transition {
+      Some(trans) => self.render_transition(
+        trans,
+        f32::from(viewport.width),
+        f32::from(viewport.height) - top_pad,
+        palette,
+        cx,
+      ),
+      None => match &self.screen {
+        Screen::Difficulty => self.render_menu(palette, cx, ScreenFade::None),
+        Screen::Playing {
+          level,
+          state,
+          message,
+        } => self.render_playing(palette, *level, state, message, cx, ScreenFade::None),
+      },
     };
+
+    if self.transition.is_some() && !cx.reduce_motion() {
+      // Watchdog only: the visuals run on GPUI's own animations.
+      cx.on_next_frame(window, |this, _, cx| {
+        let done = this
+          .transition
+          .as_ref()
+          .is_none_or(|t| t.started.elapsed() >= TRANSITION_DURATION);
+        if done {
+          this.finish_transition(cx);
+        }
+        cx.notify();
+      });
+    }
 
     let mut app = div()
       .relative()
@@ -1244,7 +1569,7 @@ impl Render for MobileGuessGame {
           .w_full()
           .flex()
           .flex_col()
-          .pt(px(status_bar_inset() + 8.0))
+          .pt(px(top_pad))
           .child(body),
       );
 
@@ -1289,6 +1614,7 @@ fn pill_button(
     .id(id)
     .px(px(12.0))
     .py(px(6.0))
+    .h(px(PILL_HEIGHT))
     .rounded_full()
     .border_1()
     .border_color(rgba(border_strong(palette.accent)))
@@ -1298,6 +1624,30 @@ fn pill_button(
     .whitespace_nowrap()
     .cursor_pointer()
     .child(label)
+}
+
+fn full_anim() -> gpui::Animation {
+  gpui::Animation::new(TRANSITION_DURATION).with_easing(ease_in_out)
+}
+
+// Content leaves during the first 60% of the morph, enters during the last 40%.
+fn content_out_anim() -> gpui::Animation {
+  gpui::Animation::new(TRANSITION_DURATION)
+    .with_easing(|d| ease_in_out((d / 0.6).min(1.0)))
+}
+
+fn content_in_anim() -> gpui::Animation {
+  gpui::Animation::new(TRANSITION_DURATION)
+    .with_easing(|d| ease_in_out(((d - 0.6) / 0.4).max(0.0)))
+}
+
+fn ease_in_out(d: f32) -> f32 {
+  if d < 0.5 {
+    2.0 * d * d
+  } else {
+    let x = -2.0 * d + 2.0;
+    1.0 - x * x * 0.5
+  }
 }
 
 fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
