@@ -16,12 +16,19 @@ const MONO_FONT: &str = if cfg!(target_os = "macos") {
   "monospace"
 };
 
-actions!(guess_game, [SwitchWinButton]);
+actions!(guess_game, [SwitchWinButton, QuitGame]);
 
-fn win_key_bindings() -> [KeyBinding; 2] {
+fn key_bindings() -> [KeyBinding; 4] {
+  let quit_key: &'static str = if cfg!(target_os = "macos") {
+    "cmd-q"
+  } else {
+    "ctrl-q"
+  };
   [
     KeyBinding::new("tab", SwitchWinButton, Some("GuessGameWin")),
     KeyBinding::new("shift-tab", SwitchWinButton, Some("GuessGameWin")),
+    KeyBinding::new(quit_key, QuitGame, Some("GuessGame")),
+    KeyBinding::new(quit_key, QuitGame, Some("GuessGameWin")),
   ]
 }
 
@@ -45,7 +52,7 @@ pub struct GuessGameApp {
 
 impl GuessGameApp {
   pub fn new(initial_level: Option<Level>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    cx.bind_keys(win_key_bindings());
+    cx.bind_keys(key_bindings());
     let screen = match initial_level {
       Some(level) => playing_screen(level),
       None => Screen::Menu { selected: 0 },
@@ -1232,6 +1239,10 @@ impl Render for GuessGameApp {
         this.win_selected = 1 - this.win_selected;
         cx.notify();
       }))
+      .on_action(cx.listener(|this, _: &QuitGame, _, cx| {
+        this.confirm_quit = true;
+        cx.notify();
+      }))
       .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
         this.handle_key(event, window, cx);
       }))
@@ -1290,7 +1301,7 @@ fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32
 
 #[cfg(test)]
 mod tests {
-  use super::{SwitchWinButton, win_key_bindings};
+  use super::{SwitchWinButton, key_bindings};
   use gpui_kit::{Action, KeyBinding, KeyContext, Keymap, Keystroke, actions};
 
   actions!(gui_tests, [DefaultTab]);
@@ -1301,7 +1312,7 @@ mod tests {
       KeyBinding::new("tab", DefaultTab, Some("Root")),
       KeyBinding::new("shift-tab", DefaultTab, Some("Root")),
     ]);
-    keymap.add_bindings(win_key_bindings());
+    keymap.add_bindings(key_bindings());
 
     for key in ["tab", "shift-tab"] {
       let input = [Keystroke::parse(key).unwrap()];
