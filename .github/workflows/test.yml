@@ -20,7 +20,7 @@ jobs:
     name: Desktop unit tests
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/setup
       - name: Run desktop tests
         run: cargo test --verbose
@@ -29,7 +29,7 @@ jobs:
     name: Android Rust unit tests
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/setup
         with:
           workspaces: mobile-rust -> target
@@ -41,7 +41,7 @@ jobs:
     name: iOS Rust cross-check
     runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
@@ -57,7 +57,7 @@ jobs:
     needs: [test-android]
     if: ${{ !inputs.skip-mobile-builds }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/build-android
         id: android-build
       - uses: actions/upload-artifact@v7
