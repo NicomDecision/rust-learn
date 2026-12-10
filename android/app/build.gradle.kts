@@ -17,8 +17,8 @@ android {
     applicationId = "com.nicomua.guessgame"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = providers.environmentVariable("APP_VERSION").getOrElse("0.1.8")
+    versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toIntOrNull() ?: 1
+    versionName = providers.environmentVariable("APP_VERSION").orNull?.takeIf { it.isNotBlank() } ?: "0.0.0"
     ndk {
       abiFilters += abis
     }
@@ -28,6 +28,12 @@ android {
   buildTypes {
     getByName("release") {
       signingConfig = signingConfigs.getByName("debug")
+    }
+  }
+
+  packaging {
+    jniLibs {
+      excludes += "**/libgpui_mobile.so"
     }
   }
 

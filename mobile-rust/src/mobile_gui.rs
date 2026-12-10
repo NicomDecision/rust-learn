@@ -503,7 +503,7 @@ impl MobileGuessGame {
 
     let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
     for (index, mode) in MODES.iter().enumerate() {
-      let (badge, desc) = difficulty_meta(mode.level);
+      let (badge, desc) = mode.level.difficulty_meta();
       let level = mode.level;
 
       cards = cards.child(
@@ -663,7 +663,7 @@ impl MobileGuessGame {
         .text_xs()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.accent))
-        .child(mode_pill_label(level)),
+        .child(level.pill_label()),
     );
 
     let dir_low = div()
@@ -1076,7 +1076,7 @@ impl MobileGuessGame {
 
     let won = state.won();
     let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
-    for number in buttons {
+    for &number in buttons {
       let is_winner = won && number == state.secret;
       let disabled = won || (state.max <= 10 && state.guesses.contains(&number));
       let btn = div()
@@ -1359,11 +1359,18 @@ fn status_bar_inset() -> f32 {
 }
 
 fn bottom_inset() -> f32 {
+  #[cfg(target_os = "android")]
+  {
+    gpui_mobile::android::jni::platform()
+      .and_then(|platform| platform.primary_window())
+      .map(|window| window.safe_area_insets_logical().bottom)
+      .unwrap_or(0.0)
+  }
   #[cfg(target_os = "ios")]
   {
     gpui_mobile::safe_area_insets().1
   }
-  #[cfg(not(target_os = "ios"))]
+  #[cfg(not(any(target_os = "android", target_os = "ios")))]
   {
     0.0
   }
@@ -1473,30 +1480,6 @@ impl Render for MobileGuessGame {
   }
 }
 
-fn difficulty_meta(level: Level) -> (&'static str, &'static str) {
-  match level {
-    Level::Easy => (
-      "1 – 10 · 10 Options",
-      "Numbers 1–10 · Used buttons block after each guess",
-    ),
-    Level::Medium => (
-      "1 – 50 · 10 Random",
-      "10 fresh random options every guess · 1 target",
-    ),
-    Level::Hard => (
-      "1 – 100 · 20 Random",
-      "20 fresh random options every guess · 1 target",
-    ),
-  }
-}
-
-fn mode_pill_label(level: Level) -> &'static str {
-  match level {
-    Level::Easy => "EASY · 1–10",
-    Level::Medium => "MEDIUM · 1–50",
-    Level::Hard => "HARD · 1–100",
-  }
-}
 
 fn pill_button(
   id: &'static str,

@@ -21,6 +21,7 @@ jobs:
       contents: write
     outputs:
       version: ${{ steps.bump.outputs.version }}
+      version-code: ${{ steps.bump.outputs.version-code }}
       sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v6
@@ -43,6 +44,8 @@ jobs:
           sed -i "0,/^version = \"$CURRENT\"/s//version = \"$NEW_VERSION\"/" Cargo.toml
           cargo update -p guess-game --precise "$NEW_VERSION"
           echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          IFS='.' read -r NMJ NMN NMP <<< "$NEW_VERSION"
+          echo "version-code=$((NMJ * 1000000 + NMN * 1000 + NMP))" >> "$GITHUB_OUTPUT"
 
       - name: Commit version bump
         id: commit
@@ -137,6 +140,7 @@ jobs:
         id: android-build
         with:
           version: ${{ needs.prepare-release.outputs.version }}
+          version-code: ${{ needs.prepare-release.outputs.version-code }}
       - name: Prepare Android release asset
         run: cp ${{ steps.android-build.outputs.apk-path }} guess-game-android-arm64.apk
       - uses: actions/upload-artifact@v7

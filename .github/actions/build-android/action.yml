@@ -3,7 +3,11 @@ description: Build the Rust native library and assemble the Android APK
 
 inputs:
   version:
-    description: Version string injected as APP_VERSION (defaults to 0.1.8)
+    description: Version string injected as APP_VERSION (defaults to 0.0.0 when empty)
+    required: false
+    default: ""
+  version-code:
+    description: Integer injected as ANDROID_VERSION_CODE (defaults to 1 when empty)
     required: false
     default: ""
 
@@ -43,7 +47,8 @@ runs:
       id: assemble
       shell: bash
       env:
-        APP_VERSION: ${{ inputs.version || '0.1.8' }}
+        APP_VERSION: ${{ inputs.version }}
+        ANDROID_VERSION_CODE: ${{ inputs.version-code }}
       run: |
         gradle --no-daemon --build-cache -p android :app:assembleRelease
         echo "apk-path=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"

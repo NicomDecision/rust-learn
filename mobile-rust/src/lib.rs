@@ -268,14 +268,6 @@ fn query_system_is_dark(app: &android_activity::AndroidApp) -> Result<bool, jni:
         &[JValue::Object(&service_name)],
       )?
       .l()?;
-    if app.config().sdk_version() >= 31 {
-      env.call_method(
-        &service,
-        jni::jni_str!("setApplicationNightMode"),
-        jni::jni_sig!("(I)V"),
-        &[JValue::Int(3)],
-      )?;
-    }
     env
       .call_method(
         &service,
