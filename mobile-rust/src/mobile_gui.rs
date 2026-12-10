@@ -11,10 +11,9 @@ const MONO_FONT: &str = "DejaVu Sans Mono";
 // Until then, pad by a typical status bar height so nothing sits under it.
 const ANDROID_STATUS_BAR_FALLBACK: f32 = 24.0;
 const ANDROID_INSET_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-const COIN_ROTATION_FRAMES: u16 = 120;
 // Keep the guess history row (track dots + chips) to one row so the page
 // height stays put while playing.
-const RECENT_GUESS_LIMIT: usize = 7;
+const RECENT_GUESS_LIMIT: usize = 6;
 const TRANSITION_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
 // Playing-screen layout metrics (kept in sync with render_playing/pill_button)
 // so the morphing ring lands exactly on the real guess ring.
@@ -23,18 +22,6 @@ const PLAY_TOP_PAD: f32 = 12.0;
 const PILL_HEIGHT: f32 = 28.0;
 const MODE_PILL_HEIGHT: f32 = 22.0;
 const CONTENT_GAP: f32 = 12.0;
-const COIN_PIXELS: [&str; 7] = [
-  "..DDD..", ".DGGGD.", "DGGGGGD", "DGGGLGD", "DGGGLGD", ".DGGGD.", "..DDD..",
-];
-
-struct CoinCelebration {
-  frame: u16,
-}
-
-fn coin_width_scale(frame: u16) -> f32 {
-  let angle = f32::from(frame) / f32::from(COIN_ROTATION_FRAMES) * std::f32::consts::TAU;
-  0.16 + 0.84 * angle.cos().abs()
-}
 
 enum Screen {
   Difficulty,
@@ -61,7 +48,6 @@ pub struct MobileGuessGame {
   screen: Screen,
   transition: Option<Transition>,
   tick: u64,
-  celebration: Option<CoinCelebration>,
   theme_override: bool,
   #[cfg(target_os = "android")]
   created_at: std::time::Instant,
@@ -87,7 +73,6 @@ impl MobileGuessGame {
       screen: Screen::Difficulty,
       transition: None,
       tick: 0,
-      celebration: None,
       theme_override: false,
       #[cfg(target_os = "android")]
       created_at: std::time::Instant::now(),
@@ -145,7 +130,6 @@ impl MobileGuessGame {
       state,
       message,
     };
-    self.celebration = None;
     // Replaying from the win modal refreshes the play screen in place; only a
     // move from the difficulty menu needs the radar morph.
     if matches!(self.screen, Screen::Playing { .. }) {
@@ -181,7 +165,6 @@ impl MobileGuessGame {
   }
 
   fn show_menu(&mut self, cx: &mut Context<Self>) {
-    self.celebration = None;
     self.begin_transition(Screen::Difficulty, cx);
   }
 
@@ -190,7 +173,6 @@ impl MobileGuessGame {
       self.finish_transition(cx);
       return;
     }
-    self.celebration = None;
     if let Screen::Playing { state, message, .. } = &mut self.screen {
       if state.won() {
         return;
@@ -1347,89 +1329,6 @@ impl MobileGuessGame {
       .into_any_element()
   }
 
-  fn coin_overlay(frame: u16, dark: bool) -> impl IntoElement {
-    let angle = f32::from(frame) / f32::from(COIN_ROTATION_FRAMES) * std::f32::consts::TAU;
-    let progress = f32::from(frame) / f32::from(COIN_ROTATION_FRAMES);
-    let fade = (progress / 0.12)
-      .clamp(0.0, 1.0)
-      .min(((1.0 - progress) / 0.12).clamp(0.0, 1.0));
-    let entrance = (progress / 0.22).clamp(0.0, 1.0);
-    let eased_entrance = 1.0 - (1.0 - entrance).powi(3);
-    let pop_scale = 0.7
-      + 0.3 * eased_entrance
-      + 0.14 * (1.0 - entrance) * (entrance * std::f32::consts::PI).sin().max(0.0);
-    let width_scale = coin_width_scale(frame);
-    let mut coin = div().flex().flex_col().items_center();
-    for row in COIN_PIXELS {
-      let mut pixels = div().flex();
-      for pixel in row.chars() {
-        let cell = div()
-          .w(px(14.0 * pop_scale * width_scale))
-          .h(px(14.0 * pop_scale));
-        pixels = pixels.child(match pixel {
-          'D' => cell.bg(rgb(0xb45309)),
-          'G' => cell.bg(rgb(0xf59e0b)),
-          'L' => cell.bg(rgb(0xfef3c7)),
-          _ => cell,
-        });
-      }
-
-      coin = coin.child(pixels);
-    }
-
-    let mut effect = div()
-      .relative()
-      .w(px(260.0))
-      .h(px(260.0))
-      .flex()
-      .items_center()
-      .justify_center();
-    for (index, (top, left, width, height)) in [
-      (14.0, 125.0, 10.0, 24.0),
-      (46.0, 50.0, 10.0, 26.0),
-      (125.0, 14.0, 24.0, 10.0),
-      (188.0, 50.0, 10.0, 26.0),
-      (222.0, 125.0, 24.0, 10.0),
-      (188.0, 200.0, 10.0, 26.0),
-      (125.0, 222.0, 24.0, 10.0),
-      (46.0, 200.0, 10.0, 26.0),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-      let pulse = 0.5 + 0.5 * (angle * 2.0 + index as f32 * 0.75).sin();
-      effect = effect.child(
-        div()
-          .absolute()
-          .top(px(top))
-          .left(px(left))
-          .w(px(width * (0.8 + pulse * 0.4)))
-          .h(px(height * (0.8 + pulse * 0.4)))
-          .bg(rgb(if dark { 0xfbbf24 } else { 0xd97706 }))
-          .opacity(0.15 + pulse * 0.85),
-      );
-    }
-    div()
-      .absolute()
-      .top(px(0.0))
-      .left(px(0.0))
-      .w_full()
-      .h_full()
-      .flex()
-      .items_center()
-      .justify_center()
-      .child(
-        div()
-          .absolute()
-          .top(px(0.0))
-          .left(px(0.0))
-          .w_full()
-          .h_full()
-          .bg(rgb(if dark { 0x060B14 } else { 0x0D1F33 }))
-          .opacity(0.78 * fade),
-      )
-      .child(effect.child(coin))
-  }
 }
 
 // Top safe-area inset (status bar / notch) in logical pixels.
@@ -1506,20 +1405,6 @@ impl Render for MobileGuessGame {
         cx.notify();
       });
     }
-    if self.celebration.is_some() && !cx.reduce_motion() {
-      cx.on_next_frame(window, |this, _, cx| {
-        let finished = if let Some(celebration) = &mut this.celebration {
-          celebration.frame = celebration.frame.saturating_add(1);
-          celebration.frame >= COIN_ROTATION_FRAMES
-        } else {
-          false
-        };
-        if finished {
-          this.celebration = None;
-        }
-        cx.notify();
-      });
-    }
 
     let dark = Theme::global(cx).is_dark();
     let palette = GuiPalette::new(dark);
@@ -1568,7 +1453,7 @@ impl Render for MobileGuessGame {
       });
     }
 
-    let mut app = div()
+    let app = div()
       .relative()
       .size_full()
       .flex()
@@ -1584,10 +1469,6 @@ impl Render for MobileGuessGame {
           .pt(px(top_pad))
           .child(body),
       );
-
-    if let Some(celebration) = &self.celebration {
-      app = app.child(Self::coin_overlay(celebration.frame, dark));
-    }
     app
   }
 }
@@ -1681,8 +1562,6 @@ fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32
 
 #[cfg(test)]
 mod tests {
-  use super::{COIN_PIXELS, coin_width_scale};
-
   #[cfg(feature = "test-support")]
   #[gpui::test]
   fn difficulty_screen_lays_out_its_controls(cx: &mut gpui::TestAppContext) {
@@ -1759,17 +1638,4 @@ mod tests {
     });
   }
 
-  #[test]
-  fn coin_sprite_is_seven_by_seven() {
-    assert_eq!(COIN_PIXELS.len(), 7);
-    assert!(COIN_PIXELS.iter().all(|row| row.chars().count() == 7));
-  }
-
-  #[test]
-  fn coin_width_compresses_and_expands_during_rotation() {
-    assert!((coin_width_scale(0) - 1.0).abs() < 0.001);
-    assert!(coin_width_scale(30) < 0.17);
-    assert!((coin_width_scale(60) - 1.0).abs() < 0.001);
-    assert!((coin_width_scale(120) - 1.0).abs() < 0.001);
-  }
 }

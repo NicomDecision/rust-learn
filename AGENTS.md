@@ -73,7 +73,7 @@ src/
   splash_title.txt   # rendered title asset
 mobile-rust/
   src/lib.rs         # Android/iOS entry points, bundled fonts, iOS panic guard
-  src/mobile_gui.rs  # touch-first mobile frontend, theme toggle, coin celebration
+  src/mobile_gui.rs  # touch-first mobile frontend, theme toggle
   src/game.rs        # symlink -> ../../src/game.rs
   src/gui_theme.rs   # symlink -> ../../src/gui_theme.rs
   assets/fonts/      # DejaVu Sans Mono
