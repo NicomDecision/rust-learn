@@ -136,6 +136,22 @@ case "$abi" in
   *) rust_target="${abi}-linux-android" ;;
 esac
 
+# --- match local APK metadata to the installed app --------------------------
+if [ "$no_build" = 0 ]; then
+  app_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml" | head -n1)"
+  export APP_VERSION="${APP_VERSION:-$app_version}"
+  if [ -z "${ANDROID_VERSION_CODE:-}" ]; then
+    installed_code="$(run_adb shell dumpsys package "$app_id" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n1 || true)"
+    if [ -n "$installed_code" ]; then
+      ANDROID_VERSION_CODE=$((installed_code + 1))
+      echo "   installed version code $installed_code; building $ANDROID_VERSION_CODE"
+    else
+      ANDROID_VERSION_CODE=1
+    fi
+    export ANDROID_VERSION_CODE
+  fi
+fi
+
 # --- build native library + APK --------------------------------------------
 if [ "$variant" = debug ]; then
   cargo_flags=(build --lib)
@@ -178,7 +194,9 @@ fi
 
 # --- install and launch ----------------------------------------------------
 echo "==> installing $apk"
-if ! install_result="$(run_adb install -r "$apk" 2>&1)"; then
+# -d helps debuggable builds; release builds are not debuggable, so the version
+# code above is raised to avoid a downgrade.
+if ! install_result="$(run_adb install -r -d "$apk" 2>&1)"; then
   echo "$install_result" >&2
   echo "error: APK install failed" >&2
   exit 1

@@ -68,6 +68,20 @@ if command -v rustup >/dev/null; then
   rustup target add "$rust_target" >/dev/null
 fi
 
+# Match local APK metadata to the installed app where needed.
+app_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml" | head -n1)"
+export APP_VERSION="${APP_VERSION:-$app_version}"
+if [ -z "${ANDROID_VERSION_CODE:-}" ]; then
+  installed_code="$("$adb" shell dumpsys package "$app_id" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n1 || true)"
+  if [ -n "$installed_code" ]; then
+    ANDROID_VERSION_CODE=$((installed_code + 1))
+    echo "   installed version code $installed_code; building $ANDROID_VERSION_CODE"
+  else
+    ANDROID_VERSION_CODE=1
+  fi
+  export ANDROID_VERSION_CODE
+fi
+
 echo "==> building native library ($abi)"
 (
   cd "$repo_root/mobile-rust"
@@ -85,7 +99,9 @@ apk="$repo_root/android/app/build/outputs/apk/release/app-release.apk"
 
 echo "==> installing $apk"
 # Waydroid's installer can report success after rejection; ADB reports the update result.
-if ! install_result="$("$adb" install -r "$apk" 2>&1)"; then
+# -d helps debuggable builds; release builds are not debuggable, so the version
+# code above is raised to avoid a downgrade.
+if ! install_result="$("$adb" install -r -d "$apk" 2>&1)"; then
   echo "$install_result" >&2
   echo "error: APK update failed; refusing to launch a possibly stale installation" >&2
   echo "APK ABIs: $(unzip -Z1 "$apk" 2>/dev/null | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')" >&2
