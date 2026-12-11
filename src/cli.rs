@@ -158,7 +158,7 @@ fn draw(
         Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length((MODES.len() + 3) as u16),
+        Constraint::Length((MODES.len() + 4) as u16),
         Constraint::Fill(1),
       ])
       .split(area);
@@ -179,7 +179,7 @@ fn draw(
       );
       let menu_columns = Layout::horizontal([
         Constraint::Fill(1),
-        Constraint::Length(12),
+        Constraint::Length(18),
         Constraint::Fill(1),
       ])
       .split(chunks[5]);
@@ -197,13 +197,13 @@ fn draw(
       items.push(
         ListItem::new(t!("level.custom").to_string()).style(Style::default().fg(Color::Cyan)),
       );
+      items.push(ListItem::new(""));
       items.push(
         ListItem::new(t!("cli.stats_item", count = stats.current_streak).to_string())
           .style(Style::default().fg(Color::Green)),
       );
       items.push(
-        ListItem::new(t!("cli.settings_item", language = language_label(settings)).to_string())
-          .style(Style::default().fg(Color::Blue)),
+        ListItem::new(t!("cli.settings_title").to_string()).style(Style::default().fg(Color::Blue)),
       );
       let mut state = ListState::default().with_selected(Some(*selected));
       frame.render_stateful_widget(
@@ -313,13 +313,15 @@ fn draw(
       }
       lines.push(Line::from(""));
       lines.push(Line::from(t!("cli.stats_help").to_string()));
+      let popup = popup_rect(area, 64, 12);
+      frame.render_widget(Clear, popup);
       frame.render_widget(
         Paragraph::new(lines).alignment(Alignment::Center).block(
           Block::default()
             .title(t!("stats.title").to_string())
             .borders(Borders::ALL),
         ),
-        area,
+        popup,
       );
     }
     Screen::CustomSetup {
@@ -339,7 +341,7 @@ fn draw(
         } else {
           Style::default()
         };
-        Line::from(Span::styled(format!("{label:<10} {val}"), style))
+        Line::from(Span::styled(format!("{label:<8}{val:>8}"), style))
       };
       let lines = vec![
         row(0, t!("cli.custom_min").to_string(), min.to_string()),
@@ -385,13 +387,15 @@ fn draw(
       }
       lines.push(Line::from(""));
       lines.push(Line::from(t!("cli.settings_help").to_string()));
+      let popup = popup_rect(area, 54, 10);
+      frame.render_widget(Clear, popup);
       frame.render_widget(
         Paragraph::new(lines).alignment(Alignment::Center).block(
           Block::default()
             .title(t!("cli.settings_title").to_string())
             .borders(Borders::ALL),
         ),
-        area,
+        popup,
       );
     }
   }
@@ -400,15 +404,19 @@ fn draw(
   }
 }
 
-fn draw_confirm(frame: &mut Frame, area: Rect) {
-  let width = 34.min(area.width);
-  let height = 5.min(area.height);
-  let popup = Rect {
+fn popup_rect(area: Rect, width: u16, height: u16) -> Rect {
+  let width = width.min(area.width);
+  let height = height.min(area.height);
+  Rect {
     x: area.x + (area.width - width) / 2,
     y: area.y + (area.height - height) / 2,
     width,
     height,
-  };
+  }
+}
+
+fn draw_confirm(frame: &mut Frame, area: Rect) {
+  let popup = popup_rect(area, 34, 5);
   frame.render_widget(Clear, popup);
   frame.render_widget(
     Paragraph::new(t!("cli.confirm_body").to_string())
@@ -433,8 +441,20 @@ fn handle_key(
   let mut next_screen = None;
   match screen {
     Screen::Splash { selected } => match code {
-      KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-      KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(MODES.len() + 2),
+      KeyCode::Up | KeyCode::Char('k') => {
+        let mut next = selected.saturating_sub(1);
+        if next == MODES.len() + 1 {
+          next = next.saturating_sub(1);
+        }
+        *selected = next;
+      }
+      KeyCode::Down | KeyCode::Char('j') => {
+        let mut next = *selected + 1;
+        if next == MODES.len() + 1 {
+          next += 1;
+        }
+        *selected = next.min(MODES.len() + 3);
+      }
       KeyCode::Enter => {
         if *selected < MODES.len() {
           let level = MODES[*selected].level;
@@ -452,9 +472,9 @@ fn handle_key(
             max_attempts: Some(10),
             field: 0,
           });
-        } else if *selected == MODES.len() + 1 {
+        } else if *selected == MODES.len() + 2 {
           next_screen = Some(Screen::Stats);
-        } else {
+        } else if *selected == MODES.len() + 3 {
           let selected = match settings.language {
             None => 0,
             Some(Lang::En) => 1,

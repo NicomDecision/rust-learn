@@ -119,7 +119,6 @@ cli.custom_help: "Вгору/Вниз: вибір  Вліво/Вправо: зм
 cli.custom_title: "Власний режим"
 cli.confirm_body: "Вийти з гри?\n\n   Y = вийти    N = скасувати"
 cli.confirm_title: "Підтвердження"
-cli.settings_item: "Налаштування (%{language})"
 cli.settings_current: "Мова: %{language}"
 cli.settings_help: "Вгору/Вниз: вибір  Enter: застосувати  Esc: назад"
 cli.settings_title: "Налаштування"
