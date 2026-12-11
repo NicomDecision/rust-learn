@@ -50,7 +50,8 @@ fn main() {
     .with_assets(gpui_kit::assets::Assets)
     .run(move |cx: &mut App| {
       gpui_kit::init(cx);
-      gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+      // Quit when the window closes.
+      cx.on_window_closed(|cx, _| cx.quit()).detach();
       let bounds = Bounds::centered(None, size(px(720.0), px(700.0)), cx);
       let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

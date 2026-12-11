@@ -1,6 +1,12 @@
 use crate::game::{
   GameState, GuessDirection, GuessResult, Level, MODES, PlayerStats, default_stats_path,
 };
+use crate::i18n::{self, Lang};
+use crate::settings::{Settings, ThemePref, default_settings_path};
+use rust_i18n::t;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
 #[path = "gui_theme.rs"]
 mod gui_theme;
 use gpui_kit::{
@@ -18,6 +24,8 @@ const MONO_FONT: &str = if cfg!(target_os = "macos") {
   "monospace"
 };
 const TRANSITION_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
+const FLIGHT_DURATION: std::time::Duration = std::time::Duration::from_millis(280);
+const FANFARE_DURATION: std::time::Duration = std::time::Duration::from_millis(1200);
 // Matches gpui_component::TITLE_BAR_HEIGHT and render_playing layout metrics
 // so the morphing ring lands directly on the guess ring.
 const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -42,6 +50,7 @@ fn key_bindings() -> [KeyBinding; 4] {
   ]
 }
 
+#[derive(Clone)]
 enum Screen {
   Menu {
     selected: usize,
@@ -57,6 +66,7 @@ enum Screen {
     max: u8,
     max_attempts: Option<usize>,
   },
+  Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +81,13 @@ struct Transition {
   target: Screen,
 }
 
+struct GuessFlight {
+  number: u8,
+  from: Bounds<Pixels>,
+  to: Option<Bounds<Pixels>>,
+  started: Option<Instant>,
+}
+
 pub struct GuessGameApp {
   screen: Screen,
   transition: Option<Transition>,
@@ -80,6 +97,15 @@ pub struct GuessGameApp {
   confirm_quit: bool,
   stats: PlayerStats,
   stats_path: Option<std::path::PathBuf>,
+  settings: Settings,
+  settings_path: Option<std::path::PathBuf>,
+  settings_return: Option<Screen>,
+  flight: Option<GuessFlight>,
+  win_started: Option<Instant>,
+  candidate_numbers: Rc<RefCell<Vec<u8>>>,
+  candidate_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+  chip_numbers: Rc<RefCell<Vec<Option<u8>>>>,
+  chip_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
 }
 
 impl GuessGameApp {
@@ -90,12 +116,30 @@ impl GuessGameApp {
       .as_deref()
       .map(PlayerStats::load)
       .unwrap_or_default();
+    let settings_path = default_settings_path();
+    let settings = settings_path
+      .as_deref()
+      .map(Settings::load)
+      .unwrap_or_default();
+    i18n::apply(settings.language);
+    match settings.theme {
+      Some(ThemePref::Light) => Theme::change(ThemeMode::Light, None, cx),
+      Some(ThemePref::Dark) => Theme::change(ThemeMode::Dark, None, cx),
+      None => Theme::sync_system_appearance(Some(window), cx),
+    }
     let screen = match initial_level {
       Some(level) => playing_screen(level),
       None => Screen::Menu { selected: 0 },
     };
     let focus_handle = cx.focus_handle();
     window.focus(&focus_handle, cx);
+    cx.observe_window_appearance(window, |this, window, cx| {
+      if this.settings.theme.is_none() {
+        Theme::sync_system_appearance(Some(window), cx);
+        cx.notify();
+      }
+    })
+    .detach();
 
     Self {
       screen,
@@ -106,6 +150,15 @@ impl GuessGameApp {
       confirm_quit: false,
       stats,
       stats_path,
+      settings,
+      settings_path,
+      settings_return: None,
+      flight: None,
+      win_started: None,
+      candidate_numbers: Rc::new(RefCell::new(Vec::new())),
+      candidate_bounds: Rc::new(RefCell::new(Vec::new())),
+      chip_numbers: Rc::new(RefCell::new(Vec::new())),
+      chip_bounds: Rc::new(RefCell::new(Vec::new())),
     }
   }
 
@@ -158,10 +211,8 @@ impl GuessGameApp {
         self.begin_transition(Screen::Menu { selected: 0 }, window, cx);
       }
       Screen::Menu { .. } => {}
-      Screen::Stats | Screen::CustomSetup { .. } => {
-        self.screen = Screen::Menu { selected: 0 };
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+      Screen::Stats | Screen::CustomSetup { .. } | Screen::Settings => {
+        self.begin_transition(Screen::Menu { selected: 0 }, window, cx);
       }
     }
   }
@@ -191,6 +242,7 @@ impl GuessGameApp {
         if let Some(path) = &self.stats_path {
           self.stats.save(path);
         }
+        self.win_started = Some(Instant::now());
       }
       GuessResult::Lost { .. } => {
         self.stats.record_loss(level_key);
@@ -230,6 +282,49 @@ impl GuessGameApp {
       state.use_hint();
       cx.notify();
     }
+  }
+
+  fn persist_settings(&self) {
+    if let Some(path) = &self.settings_path {
+      self.settings.save(path);
+    }
+  }
+
+  fn set_language(&mut self, language: Option<Lang>, cx: &mut Context<Self>) {
+    self.settings.language = language;
+    self.persist_settings();
+    i18n::apply(language);
+    cx.notify();
+  }
+
+  fn set_theme(&mut self, theme: Option<ThemePref>, window: &mut Window, cx: &mut Context<Self>) {
+    self.settings.theme = theme;
+    self.persist_settings();
+    match theme {
+      Some(ThemePref::Light) => Theme::change(ThemeMode::Light, None, cx),
+      Some(ThemePref::Dark) => Theme::change(ThemeMode::Dark, None, cx),
+      None => Theme::sync_system_appearance(Some(window), cx),
+    }
+    cx.notify();
+  }
+
+  fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.transition.is_some() {
+      self.finish_transition(window, cx);
+    }
+    if matches!(self.screen, Screen::Settings) {
+      return;
+    }
+    self.settings_return = Some(self.screen.clone());
+    self.begin_transition(Screen::Settings, window, cx);
+  }
+
+  fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let target = self
+      .settings_return
+      .take()
+      .unwrap_or(Screen::Menu { selected: 0 });
+    self.begin_transition(target, window, cx);
   }
 
   fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -312,6 +407,11 @@ impl GuessGameApp {
           }
         }
       }
+      Screen::Settings => {
+        if key == "escape" {
+          self.close_settings(window, cx);
+        }
+      }
       Screen::Stats | Screen::CustomSetup { .. } => {
         if key == "escape" {
           self.show_menu(window, cx);
@@ -320,29 +420,46 @@ impl GuessGameApp {
     }
   }
 
-  fn render_title_bar(&self, palette: GuiPalette, dark: bool, cx: &mut Context<Self>) -> TitleBar {
+  fn render_title_bar(&self, palette: GuiPalette, cx: &mut Context<Self>) -> TitleBar {
     let diff_fade = match (&self.screen, self.transition.as_ref().map(|t| &t.target)) {
       (Screen::Menu { .. }, Some(Screen::Playing { .. })) => Some(ScreenFade::In),
       (Screen::Playing { .. }, Some(Screen::Menu { .. })) => Some(ScreenFade::Out),
       (Screen::Playing { .. }, _) => Some(ScreenFade::None),
       _ => None,
     };
-    let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
-
-    if let Some(fade) = diff_fade {
-      let menu_btn = div()
-        .id("menu-btn")
+    let mut actions = div()
+      .flex()
+      .items_center()
+      .gap(px(6.0))
+      .pr(px(10.0))
+      .flex_shrink_0();
+    let title_pill = |id: &'static str| {
+      div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .h(px(24.0))
         .px(px(10.0))
-        .py(px(3.0))
         .rounded_full()
         .border_1()
         .border_color(rgba(border_strong(palette.accent)))
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
+        .text_color(rgb(palette.foreground))
         .cursor_pointer()
         .hover(|s| s.bg(rgba(accent_soft(palette.accent))))
-        .child("Difficulty")
+    };
+
+    if let Some(fade) = diff_fade {
+      let menu_btn = title_pill("menu-btn")
+        .child(
+          div()
+            .font_family(MONO_FONT)
+            .child(t!("nav.difficulty").to_string()),
+        )
         .on_click(cx.listener(|this, _, window, cx| {
           this.show_menu(window, cx);
         }));
@@ -363,31 +480,10 @@ impl GuessGameApp {
     }
 
     actions = actions.child(
-      div()
-        .id("theme-btn")
-        .px(px(10.0))
-        .py(px(3.0))
-        .rounded_full()
-        .border_1()
-        .border_color(rgba(border_strong(palette.accent)))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgba(accent_soft(palette.accent))))
-        .child(if dark {
-          "☀ Arctic Sonar"
-        } else {
-          "☾ Deep Abyss"
-        })
-        .on_click(cx.listener(|_, _, _, cx| {
-          let mode = if Theme::global(cx).is_dark() {
-            ThemeMode::Light
-          } else {
-            ThemeMode::Dark
-          };
-          Theme::change(mode, None, cx);
-          cx.notify();
+      title_pill("settings-btn")
+        .child(div().text_size(px(20.0)).line_height(px(20.0)).child("⚙"))
+        .on_click(cx.listener(|this, _, window, cx| {
+          this.open_settings(window, cx);
         })),
     );
 
@@ -440,6 +536,7 @@ impl GuessGameApp {
         max,
         max_attempts,
       } => self.render_custom_setup(palette, *min, *max, *max_attempts, cx),
+      Screen::Settings => self.render_settings(palette, cx),
     }
   }
 
@@ -451,6 +548,43 @@ impl GuessGameApp {
     palette: GuiPalette,
     cx: &mut Context<Self>,
   ) -> AnyElement {
+    let morph = matches!(
+      (&self.screen, &trans.target),
+      (Screen::Menu { .. }, Screen::Playing { .. }) | (Screen::Playing { .. }, Screen::Menu { .. })
+    );
+    if !morph {
+      let source = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(self.render_screen(&self.screen, palette, ScreenFade::None, cx))
+        .with_animation("trans-fade-out", content_out_anim(), |el, d| {
+          el.opacity(1.0 - d)
+        });
+      let destination = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(self.render_screen(&trans.target, palette, ScreenFade::None, cx))
+        .with_animation("trans-fade-in", content_in_anim(), |el, d| el.opacity(d));
+      return div()
+        .relative()
+        .flex_1()
+        .w_full()
+        .overflow_hidden()
+        .child(source)
+        .child(
+          div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .left_0()
+            .child(destination),
+        )
+        .into_any_element();
+    }
+
     let to_game = matches!(trans.target, Screen::Playing { .. });
 
     // Radar geometry (mirrors the menu canvas) and the playing screen's ring
@@ -723,10 +857,11 @@ impl GuessGameApp {
               .justify_between()
               .child(
                 div()
+                  .font_family(MONO_FONT)
                   .text_base()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.foreground))
-                  .child(mode.name),
+                  .child(mode.level.label()),
               )
               .child(
                 div()
@@ -761,7 +896,7 @@ impl GuessGameApp {
           .text_size(px(44.0))
           .line_height(px(44.0))
           .text_color(rgb(palette.foreground))
-          .child("GUESS"),
+          .child(t!("menu.wordmark_top").to_string()),
       )
       .child(
         div()
@@ -771,7 +906,7 @@ impl GuessGameApp {
           .line_height(px(44.0))
           .text_color(rgb(palette.accent))
           .mb(px(10.0))
-          .child("GAME"),
+          .child(t!("menu.wordmark_bottom").to_string()),
       )
       .child(
         div()
@@ -779,7 +914,7 @@ impl GuessGameApp {
           .text_xs()
           .text_color(rgb(palette.muted))
           .mb(px(22.0))
-          .child("ACOUSTIC CANDIDATE LOCATOR"),
+          .child(t!("menu.tagline").to_string()),
       )
       .child(
         div()
@@ -788,7 +923,7 @@ impl GuessGameApp {
           .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.accent))
           .mb(px(14.0))
-          .child("— SELECT SECTOR DENSITY —"),
+          .child(t!("menu.select_difficulty").to_string()),
       )
       .child(cards)
       .child(
@@ -811,7 +946,7 @@ impl GuessGameApp {
               .text_xs()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child("CUSTOM MODE")
+              .child(t!("menu.custom").to_string())
               .on_click(cx.listener(|this, _, _, cx| {
                 this.screen = Screen::CustomSetup {
                   min: 1,
@@ -836,10 +971,9 @@ impl GuessGameApp {
               .text_xs()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.foreground))
-              .child(format!("STATS (STREAK {})", self.stats.current_streak))
-              .on_click(cx.listener(|this, _, _, cx| {
-                this.screen = Screen::Stats;
-                cx.notify();
+              .child(t!("menu.stats", count = self.stats.current_streak).to_string())
+              .on_click(cx.listener(|this, _, window, cx| {
+                this.begin_transition(Screen::Stats, window, cx);
               })),
           ),
       );
@@ -887,9 +1021,9 @@ impl GuessGameApp {
     let is_high_active = last_dir == Some(GuessDirection::High);
 
     let mode_label = if level_key == "Custom" {
-      format!("CUSTOM · {}–{}", state.min, state.max)
+      t!("play.custom_pill", min = state.min, max = state.max).to_string()
     } else {
-      level.pill_label().to_string()
+      level.pill_label()
     };
     let hint_chip = if let Some(hint) = &state.hint_text {
       div()
@@ -903,7 +1037,6 @@ impl GuessGameApp {
         .border_color(rgb(palette.accent))
         .font_family(MONO_FONT)
         .text_xs()
-        .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.accent))
         .child(hint.clone())
         .into_any_element()
@@ -922,9 +1055,8 @@ impl GuessGameApp {
         .hover(|s| s.border_color(rgb(palette.accent)))
         .font_family(MONO_FONT)
         .text_xs()
-        .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.muted))
-        .child("HINT (H)")
+        .child(t!("play.hint_button").to_string())
         .on_click(cx.listener(|this, _, _, cx| {
           this.trigger_hint(cx);
         }))
@@ -949,7 +1081,6 @@ impl GuessGameApp {
           .border_color(rgba(border_subtle(palette.accent)))
           .font_family(MONO_FONT)
           .text_xs()
-          .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.accent))
           .child(mode_label),
       )
@@ -974,7 +1105,7 @@ impl GuessGameApp {
           .text_xs()
           .font_weight(FontWeight::BOLD)
           .whitespace_nowrap()
-          .child("TOO LOW"),
+          .child(t!("play.too_low").to_string()),
       );
 
     let dir_high = div()
@@ -996,7 +1127,7 @@ impl GuessGameApp {
           .text_xs()
           .font_weight(FontWeight::BOLD)
           .whitespace_nowrap()
-          .child("TOO HIGH"),
+          .child(t!("play.too_high").to_string()),
       );
 
     let pulse_ring = div()
@@ -1028,7 +1159,7 @@ impl GuessGameApp {
           .text_size(px(10.0))
           .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.muted))
-          .child("GUESSES"),
+          .child(t!("play.guesses").to_string()),
       )
       .child(
         div()
@@ -1059,7 +1190,7 @@ impl GuessGameApp {
           .text_size(px(10.0))
           .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.muted))
-          .child("RANGE"),
+          .child(t!("play.range").to_string()),
       )
       .child(
         div()
@@ -1096,7 +1227,7 @@ impl GuessGameApp {
     let numberline_card = self.render_numberline(palette, state);
     let candidates_panel = self.render_candidates_panel(palette, state, cx);
 
-    let mut page = div().relative().flex_1().w_full().child(
+    let mut page = div().relative().flex_1().min_h_0().w_full().child(
       div()
         .id("playing-scroll")
         .size_full()
@@ -1139,8 +1270,14 @@ impl GuessGameApp {
   }
 
   fn render_stats(&self, palette: GuiPalette, cx: &mut Context<Self>) -> AnyElement {
+    let mut entries: Vec<(String, String)> = Level::ALL
+      .iter()
+      .map(|level| (level.stat_key().to_string(), level.label()))
+      .collect();
+    entries.push(("Custom".to_string(), t!("level.custom").to_string()));
+
     let mut rows = Vec::new();
-    for name in ["Easy", "Medium", "Hard", "Extreme", "Custom"] {
+    for (name, label) in &entries {
       let s = self.stats.by_level.get(name).cloned().unwrap_or_default();
       let best = s
         .best_attempts
@@ -1163,15 +1300,20 @@ impl GuessGameApp {
             div()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child(name),
+              .child(label.clone()),
           )
-          .child(div().text_color(rgb(palette.foreground)).child(format!(
-            "{}W / {}P ({}%) · Best: {}",
-            s.games_won,
-            s.games_played,
-            s.win_rate_pct(),
-            best
-          ))),
+          .child(
+            div().text_color(rgb(palette.foreground)).child(
+              t!(
+                "stats.row",
+                won = s.games_won,
+                played = s.games_played,
+                rate = s.win_rate_pct(),
+                best = best.as_str()
+              )
+              .to_string(),
+            ),
+          ),
       );
     }
 
@@ -1195,7 +1337,7 @@ impl GuessGameApp {
               .text_lg()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child("PLAYER STATS"),
+              .child(t!("stats.title").to_string()),
           )
           .child(
             div()
@@ -1204,9 +1346,9 @@ impl GuessGameApp {
               .font_family(MONO_FONT)
               .text_xs()
               .text_color(rgb(palette.foreground))
-              .child(format!("Current Streak: {}", self.stats.current_streak))
+              .child(t!("stats.current_streak", count = self.stats.current_streak).to_string())
               .child("·")
-              .child(format!("Best Streak: {}", self.stats.best_streak)),
+              .child(t!("stats.best_streak", count = self.stats.best_streak).to_string()),
           )
           .children(rows)
           .child(
@@ -1226,7 +1368,7 @@ impl GuessGameApp {
                   .text_xs()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.background))
-                  .child("BACK")
+                  .child(t!("common.back").to_string())
                   .on_click(cx.listener(|this, _, window, cx| {
                     this.show_menu(window, cx);
                   })),
@@ -1244,7 +1386,7 @@ impl GuessGameApp {
                   .font_family(MONO_FONT)
                   .text_xs()
                   .text_color(rgb(palette.muted))
-                  .child("RESET STATS")
+                  .child(t!("stats.reset").to_string())
                   .on_click(cx.listener(|this, _, _, cx| {
                     this.stats = PlayerStats::default();
                     if let Some(path) = &this.stats_path {
@@ -1269,7 +1411,7 @@ impl GuessGameApp {
     type StepperAction = Box<dyn Fn(&mut GuessGameApp, &mut Context<GuessGameApp>)>;
     let stepper = |id_dec: &'static str,
                    id_inc: &'static str,
-                   label: &'static str,
+                   label: String,
                    val: String,
                    on_dec: StepperAction,
                    on_inc: StepperAction| {
@@ -1333,7 +1475,7 @@ impl GuessGameApp {
 
     let tries_label = max_attempts
       .map(|a| a.to_string())
-      .unwrap_or_else(|| "UNLIMITED".to_string());
+      .unwrap_or_else(|| t!("common.unlimited").to_string());
 
     div()
       .flex_1()
@@ -1355,12 +1497,12 @@ impl GuessGameApp {
               .text_lg()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child("CUSTOM MODE"),
+              .child(t!("custom.title").to_string()),
           )
           .child(stepper(
             "min-dec",
             "min-inc",
-            "MIN",
+            t!("custom.min").to_string(),
             min.to_string(),
             Box::new(|this, cx| {
               if let Screen::CustomSetup { min, .. } = &mut this.screen {
@@ -1378,7 +1520,7 @@ impl GuessGameApp {
           .child(stepper(
             "max-dec",
             "max-inc",
-            "MAX",
+            t!("custom.max").to_string(),
             max.to_string(),
             Box::new(|this, cx| {
               if let Screen::CustomSetup { min, max, .. } = &mut this.screen {
@@ -1396,7 +1538,7 @@ impl GuessGameApp {
           .child(stepper(
             "tries-dec",
             "tries-inc",
-            "TRIES",
+            t!("custom.tries").to_string(),
             tries_label,
             Box::new(|this, cx| {
               if let Screen::CustomSetup { max_attempts, .. } = &mut this.screen {
@@ -1435,7 +1577,7 @@ impl GuessGameApp {
                   .text_xs()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.background))
-                  .child("START GAME")
+                  .child(t!("custom.start").to_string())
                   .on_click(cx.listener(move |this, _, window, cx| {
                     this.start_custom_game(min, max, max_attempts, window, cx);
                   })),
@@ -1453,7 +1595,7 @@ impl GuessGameApp {
                   .font_family(MONO_FONT)
                   .text_xs()
                   .text_color(rgb(palette.muted))
-                  .child("BACK")
+                  .child(t!("common.back").to_string())
                   .on_click(cx.listener(|this, _, window, cx| {
                     this.show_menu(window, cx);
                   })),
@@ -1549,15 +1691,19 @@ impl GuessGameApp {
       .flex_wrap()
       .items_center()
       .gap(px(6.0));
+    let mut chip_numbers: Vec<Option<u8>> = Vec::new();
     if state.guesses.is_empty() {
+      chip_numbers.push(None);
       chips = chips.child(
         div()
           .text_xs()
           .text_color(rgb(palette.muted))
-          .child("Your picks land here"),
+          .child(t!("numberline.empty").to_string()),
       );
     } else {
       for &g in state.guesses.iter().rev() {
+        chip_numbers.push(Some(g));
+        let hidden = self.flight.as_ref().is_some_and(|f| f.number == g);
         let dir = state.direction_of(g);
         let (arrow, color, is_win) = match dir {
           GuessDirection::Low => ("▲", palette.cold, false),
@@ -1580,10 +1726,17 @@ impl GuessGameApp {
             .text_xs()
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(color))
+            .opacity(if hidden { 0.0 } else { 1.0 })
             .child(format!("{g} {arrow}")),
         );
       }
     }
+
+    *self.chip_numbers.borrow_mut() = chip_numbers;
+    let chip_bounds = self.chip_bounds.clone();
+    let chips = chips.on_children_prepainted(move |children, _, _| {
+      *chip_bounds.borrow_mut() = children;
+    });
 
     div()
       .w_full()
@@ -1609,7 +1762,11 @@ impl GuessGameApp {
               .flex()
               .items_center()
               .gap(px(4.0))
-              .child(div().text_color(rgb(palette.muted)).child("ACTIVE RANGE:"))
+              .child(
+                div()
+                  .text_color(rgb(palette.muted))
+                  .child(t!("numberline.active_range").to_string()),
+              )
               .child(
                 div()
                   .font_weight(FontWeight::BOLD)
@@ -1620,7 +1777,7 @@ impl GuessGameApp {
           .child(
             div()
               .text_color(rgb(palette.muted))
-              .child(format!("{}% NARROWED", state.narrowed_pct())),
+              .child(t!("numberline.narrowed", pct = state.narrowed_pct()).to_string()),
           ),
       )
       .child(
@@ -1655,14 +1812,15 @@ impl GuessGameApp {
   ) -> AnyElement {
     let buttons = state.current_buttons();
     let label = if state.max <= 10 {
-      "OPTIONS (1 – 10)".to_string()
+      t!("candidates.options").to_string()
     } else {
-      format!("{} RANDOM OPTIONS IN 1 – {}", buttons.len(), state.max)
+      t!("candidates.random", count = buttons.len(), max = state.max).to_string()
     };
 
     let won = state.won();
     let lost = state.lost();
     let over = won || lost;
+    *self.candidate_numbers.borrow_mut() = buttons.to_vec();
     let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
     for &number in buttons {
       let is_winner = won && number == state.secret;
@@ -1716,11 +1874,41 @@ impl GuessGameApp {
           .active(|s| s.bg(rgba(accent_soft(palette.accent))))
           .on_click(cx.listener(move |this, _, window, cx| {
             window.focus(&this.focus_handle, cx);
+            let from = {
+              let numbers = this.candidate_numbers.borrow();
+              numbers
+                .iter()
+                .position(|n| *n == number)
+                .and_then(|index| this.candidate_bounds.borrow().get(index).copied())
+            };
+            let was_transitioning = this.transition.is_some();
             this.guess(number, window, cx);
+            let still_playing = matches!(
+              &this.screen,
+              Screen::Playing { state, .. } if !state.won() && !state.lost()
+            );
+            if let Some(from) = from
+              && still_playing
+              && !was_transitioning
+              && !cx.reduce_motion()
+            {
+              this.flight = Some(GuessFlight {
+                number,
+                from,
+                to: None,
+                started: Some(Instant::now()),
+              });
+              cx.notify();
+            }
           }))
       };
       grid = grid.child(btn);
     }
+
+    let candidate_bounds = self.candidate_bounds.clone();
+    let grid = grid.on_children_prepainted(move |children, _, _| {
+      *candidate_bounds.borrow_mut() = children;
+    });
 
     div()
       .w_full()
@@ -1753,12 +1941,17 @@ impl GuessGameApp {
     state: &GameState,
     cx: &mut Context<Self>,
   ) -> AnyElement {
-    let unit = if state.attempts == 1 {
-      "guess"
+    let fanfare = if cx.reduce_motion() {
+      1.0
     } else {
-      "guesses"
+      self
+        .win_started
+        .map(|start| {
+          (start.elapsed().as_secs_f32() % FANFARE_DURATION.as_secs_f32())
+            / FANFARE_DURATION.as_secs_f32()
+        })
+        .unwrap_or(0.0)
     };
-    let angle = (self.tick as f32 * 0.03) % std::f32::consts::TAU;
     let win_hex = palette.win;
 
     let lock_reticle = canvas(
@@ -1787,22 +1980,6 @@ impl GuessGameApp {
           1.0,
           rgba(with_alpha(win_hex, 0x45)).into(),
         );
-
-        // Slow rotating lock arc (~75 deg)
-        let mut arc = PathBuilder::stroke(px(2.0));
-        let steps = 16;
-        for i in 0..=steps {
-          let a = angle + (i as f32 / steps as f32) * 1.3;
-          let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-          if i == 0 {
-            arc.move_to(p);
-          } else {
-            arc.line_to(p);
-          }
-        }
-        if let Ok(path) = arc.build() {
-          window.paint_path(path, rgb(win_hex));
-        }
 
         // 4 subtle cardinal reticle ticks
         let tick_color: Hsla = rgba(with_alpha(win_hex, 0x70)).into();
@@ -1834,6 +2011,7 @@ impl GuessGameApp {
       .items_center()
       .justify_center()
       .px(px(20.0))
+      .child(fanfare_canvas(palette, fanfare))
       .child(
         div()
           .relative()
@@ -1858,7 +2036,7 @@ impl GuessGameApp {
               .text_xs()
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(palette.win))
-              .child("SIGNAL LOCKED"),
+              .child(t!("win.badge").to_string()),
           )
           .child(
             div()
@@ -1885,7 +2063,7 @@ impl GuessGameApp {
               .text_sm()
               .text_color(rgb(palette.muted))
               .mb(px(4.0))
-              .child(format!("Target acquired in {} {unit}.", state.attempts)),
+              .child(t!("win.detail", attempts = state.attempts).to_string()),
           )
           .child(
             div()
@@ -1914,7 +2092,7 @@ impl GuessGameApp {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("New Scan")
+                  .child(t!("common.play_again").to_string())
                   .on_click(cx.listener(move |this, _, window, cx| {
                     this.start_game(level, window, cx);
                   })),
@@ -1940,7 +2118,7 @@ impl GuessGameApp {
                   .whitespace_nowrap()
                   .cursor_pointer()
                   .hover(|s| s.border_color(rgb(palette.accent)))
-                  .child("Change Difficulty")
+                  .child(t!("common.change_difficulty").to_string())
                   .on_click(cx.listener(|this, _, window, cx| {
                     this.show_menu(window, cx);
                   })),
@@ -1996,7 +2174,7 @@ impl GuessGameApp {
               .text_xs()
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(danger))
-              .child("SIGNAL LOST"),
+              .child(t!("loss.badge").to_string()),
           )
           .child(
             div()
@@ -2021,7 +2199,7 @@ impl GuessGameApp {
               .text_sm()
               .text_color(rgb(palette.muted))
               .mb(px(4.0))
-              .child(format!("Out of tries — the number was {}.", state.secret)),
+              .child(t!("loss.detail", secret = state.secret).to_string()),
           )
           .child(
             div()
@@ -2050,7 +2228,7 @@ impl GuessGameApp {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("New Scan")
+                  .child(t!("common.play_again").to_string())
                   .on_click(cx.listener(move |this, _, window, cx| {
                     this.start_game(level, window, cx);
                   })),
@@ -2076,12 +2254,173 @@ impl GuessGameApp {
                   .whitespace_nowrap()
                   .cursor_pointer()
                   .hover(|s| s.border_color(rgb(palette.accent)))
-                  .child("Change Difficulty")
+                  .child(t!("common.change_difficulty").to_string())
                   .on_click(cx.listener(|this, _, window, cx| {
                     this.show_menu(window, cx);
                   })),
               ),
           ),
+      )
+      .into_any_element()
+  }
+
+  fn render_settings(&self, palette: GuiPalette, cx: &mut Context<Self>) -> AnyElement {
+    let option_style = |label: String, selected: bool| {
+      div()
+        .cursor_pointer()
+        .px(px(14.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if selected {
+          rgb(palette.accent)
+        } else {
+          rgba(border_subtle(palette.muted))
+        })
+        .bg(if selected {
+          rgba(accent_soft(palette.accent))
+        } else {
+          rgb(palette.surface)
+        })
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(if selected {
+          palette.accent
+        } else {
+          palette.foreground
+        }))
+        .child(label)
+    };
+
+    let section_label = |label: String| {
+      div()
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(palette.muted))
+        .child(label)
+    };
+
+    let language_row = div()
+      .w_full()
+      .flex()
+      .flex_col()
+      .gap(px(6.0))
+      .child(section_label(t!("settings.language").to_string()))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .gap(px(8.0))
+          .child(
+            option_style(
+              t!("settings.follow_system").to_string(),
+              self.settings.language.is_none(),
+            )
+            .id("lang-follow")
+            .on_click(cx.listener(|this, _, _, cx| this.set_language(None, cx))),
+          )
+          .child(
+            option_style(
+              Lang::En.label().to_string(),
+              self.settings.language == Some(Lang::En),
+            )
+            .id("lang-en")
+            .on_click(cx.listener(|this, _, _, cx| this.set_language(Some(Lang::En), cx))),
+          )
+          .child(
+            option_style(
+              Lang::Uk.label().to_string(),
+              self.settings.language == Some(Lang::Uk),
+            )
+            .id("lang-uk")
+            .on_click(cx.listener(|this, _, _, cx| this.set_language(Some(Lang::Uk), cx))),
+          ),
+      );
+
+    let theme_row = div()
+      .w_full()
+      .flex()
+      .flex_col()
+      .gap(px(6.0))
+      .child(section_label(t!("settings.theme").to_string()))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .gap(px(8.0))
+          .child(
+            option_style(
+              t!("settings.follow_system").to_string(),
+              self.settings.theme.is_none(),
+            )
+            .id("theme-follow")
+            .on_click(cx.listener(|this, _, window, cx| this.set_theme(None, window, cx))),
+          )
+          .child(
+            option_style(
+              t!("settings.theme_dark").to_string(),
+              self.settings.theme == Some(ThemePref::Dark),
+            )
+            .id("theme-dark")
+            .on_click(
+              cx.listener(|this, _, window, cx| this.set_theme(Some(ThemePref::Dark), window, cx)),
+            ),
+          )
+          .child(
+            option_style(
+              t!("settings.theme_light").to_string(),
+              self.settings.theme == Some(ThemePref::Light),
+            )
+            .id("theme-light")
+            .on_click(
+              cx.listener(|this, _, window, cx| this.set_theme(Some(ThemePref::Light), window, cx)),
+            ),
+          ),
+      );
+
+    let back = div()
+      .id("settings-back")
+      .cursor_pointer()
+      .px(px(16.0))
+      .py(px(8.0))
+      .rounded(px(8.0))
+      .bg(rgb(palette.accent))
+      .font_family(MONO_FONT)
+      .text_xs()
+      .font_weight(FontWeight::BOLD)
+      .text_color(rgb(palette.background))
+      .child(t!("common.back").to_string())
+      .on_click(cx.listener(|this, _, window, cx| {
+        this.close_settings(window, cx);
+      }));
+
+    div()
+      .flex_1()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(20.0))
+      .child(
+        div()
+          .w_full()
+          .max_w(px(480.0))
+          .flex()
+          .flex_col()
+          .gap(px(14.0))
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_lg()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child(t!("settings.title").to_string()),
+          )
+          .child(language_row)
+          .child(theme_row)
+          .child(div().flex().child(back)),
       )
       .into_any_element()
   }
@@ -2118,14 +2457,14 @@ impl GuessGameApp {
               .text_base()
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(palette.foreground))
-              .child("Quit game?"),
+              .child(t!("quit.title").to_string()),
           )
           .child(
             div()
               .text_sm()
               .text_color(rgb(palette.muted))
               .mb(px(6.0))
-              .child("Are you sure you want to quit?"),
+              .child(t!("quit.body").to_string()),
           )
           .child(
             div()
@@ -2150,7 +2489,7 @@ impl GuessGameApp {
                   .whitespace_nowrap()
                   .cursor_pointer()
                   .hover(|s| s.border_color(rgb(palette.accent)))
-                  .child("Cancel")
+                  .child(t!("common.cancel").to_string())
                   .on_click(cx.listener(|this, _, window, cx| {
                     this.confirm_quit = false;
                     window.focus(&this.focus_handle, cx);
@@ -2172,10 +2511,65 @@ impl GuessGameApp {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("Quit")
+                  .child(t!("common.quit").to_string())
                   .on_click(cx.listener(|_, _, _, cx| cx.quit())),
               ),
           ),
+      )
+      .into_any_element()
+  }
+
+  fn render_guess_flight(
+    &self,
+    palette: GuiPalette,
+    flight: &GuessFlight,
+    to: &Bounds<Pixels>,
+  ) -> AnyElement {
+    let from = flight.from;
+    let to = *to;
+    let number = flight.number;
+    let fx = f32::from(from.origin.x);
+    let fy = f32::from(from.origin.y);
+    let fw = f32::from(from.size.width);
+    let fh = f32::from(from.size.height);
+    let tx = f32::from(to.origin.x);
+    let ty = f32::from(to.origin.y);
+    let tw = f32::from(to.size.width);
+    let th = f32::from(to.size.height);
+    div()
+      .id("guess-flight")
+      .absolute()
+      .left(px(fx))
+      .top(px(fy))
+      .w(px(fw))
+      .h(px(fh))
+      .rounded(px(12.0))
+      .bg(rgb(palette.surface))
+      .border_1()
+      .border_color(rgba(border_strong(palette.accent)))
+      .flex()
+      .items_center()
+      .justify_center()
+      .overflow_hidden()
+      .font_family(MONO_FONT)
+      .text_base()
+      .font_weight(FontWeight::EXTRA_BOLD)
+      .text_color(rgb(palette.foreground))
+      .child(number.to_string())
+      .with_animation(
+        "guess-flight",
+        Animation::new(FLIGHT_DURATION).with_easing(ease_in_out),
+        move |el, d| {
+          let w = fw + (tw - fw) * d;
+          let h = fh + (th - fh) * d;
+          let radius = 12.0 + (th * 0.5 - 12.0) * d;
+          el.left(px(fx + (tx - fx) * d))
+            .top(px(fy + (ty - fy) * d))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius))
+            .opacity(1.0 - d * d)
+        },
       )
       .into_any_element()
   }
@@ -2206,6 +2600,19 @@ impl Render for GuessGameApp {
     let dark = Theme::global(cx).is_dark();
     let palette = GuiPalette::new(dark);
 
+    if let Some(flight) = &mut self.flight
+      && flight.to.is_none()
+      && !cx.reduce_motion()
+    {
+      let numbers = self.chip_numbers.borrow();
+      let bounds = self.chip_bounds.borrow();
+      if let Some(index) = numbers.iter().position(|n| *n == Some(flight.number))
+        && let Some(bound) = bounds.get(index)
+      {
+        flight.to = Some(*bound);
+      }
+    }
+
     let viewport = window.viewport_size();
     let body = match &self.transition {
       Some(trans) => self.render_transition(
@@ -2227,6 +2634,19 @@ impl Render for GuessGameApp {
           .is_none_or(|t| t.started.elapsed() >= TRANSITION_DURATION);
         if done {
           this.finish_transition(window, cx);
+        }
+        cx.notify();
+      });
+    }
+
+    if self.flight.is_some() && !cx.reduce_motion() {
+      cx.on_next_frame(window, |this, _, cx| {
+        let done = this
+          .flight
+          .as_ref()
+          .is_some_and(|f| f.started.is_some_and(|s| s.elapsed() >= FLIGHT_DURATION));
+        if done {
+          this.flight = None;
         }
         cx.notify();
       });
@@ -2258,8 +2678,14 @@ impl Render for GuessGameApp {
       .flex_col()
       .size_full()
       .bg(rgb(palette.background))
-      .child(self.render_title_bar(palette, dark, cx))
+      .child(self.render_title_bar(palette, cx))
       .child(body);
+
+    if let Some(flight) = &self.flight
+      && let Some(to) = &flight.to
+    {
+      root = root.child(self.render_guess_flight(palette, flight, to));
+    }
 
     if self.confirm_quit {
       root = root.child(self.render_quit_modal(palette, cx));
@@ -2359,6 +2785,66 @@ fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32
   if let Ok(path) = builder.build() {
     window.paint_path(path, color);
   }
+}
+
+fn fanfare_canvas(palette: GuiPalette, progress: f32) -> impl IntoElement {
+  canvas(
+    |_, _, _| {},
+    move |bounds, _, window, _| {
+      if progress >= 1.0 {
+        return;
+      }
+      let w = f32::from(bounds.size.width);
+      let h = f32::from(bounds.size.height);
+      let cx = f32::from(bounds.origin.x) + w * 0.5;
+      let cy = f32::from(bounds.origin.y) + h * 0.5;
+      let reach = w.min(h) * 0.7;
+      let colors = [
+        palette.win,
+        palette.accent,
+        palette.cold,
+        palette.warm,
+        palette.hot,
+      ];
+      for ring in 0..2 {
+        let start = ring as f32 * 0.12;
+        let local = ((progress - start).max(0.0) / (1.0 - start)).min(1.0);
+        if local <= 0.0 || local >= 1.0 {
+          continue;
+        }
+        let alpha = ((1.0 - local) * 140.0) as u8;
+        paint_circle_stroke(
+          window,
+          cx,
+          cy,
+          reach * (0.15 + local * 0.85),
+          2.0,
+          rgba(with_alpha(palette.win, alpha)).into(),
+        );
+      }
+      for i in 0..28 {
+        let angle = i as f32 * 2.399963;
+        let speed = 0.55 + (i % 5) as f32 * 0.08;
+        let x = cx + angle.cos() * speed * reach * progress;
+        let y =
+          cy + (angle.sin() * speed - 0.45) * reach * progress + reach * progress * progress * 0.9;
+        let dot = (i % 3) as f32 * 2.0 + 3.0;
+        let alpha = ((1.0 - progress) * 255.0) as u8;
+        let color = colors[i % colors.len()];
+        let dot_bounds = Bounds {
+          origin: point(px(x), px(y)),
+          size: size(px(dot), px(dot)),
+        };
+        window.paint_quad(
+          fill(dot_bounds, rgba(with_alpha(color, alpha))).corner_radii(px(dot * 0.25)),
+        );
+      }
+    },
+  )
+  .size_full()
+  .absolute()
+  .top_0()
+  .left_0()
 }
 
 #[cfg(test)]
