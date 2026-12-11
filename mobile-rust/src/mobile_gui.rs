@@ -1,4 +1,6 @@
-use crate::game::{GameState, GuessDirection, GuessResult, Level, MODES, Proximity};
+use crate::game::{
+  GameState, GuessDirection, GuessResult, Level, MODES, PlayerStats, Proximity, default_stats_path,
+};
 use crate::gui_theme::{GuiPalette, accent_soft, border_strong, border_subtle, with_alpha};
 use gpui::{
   AnimationExt, BorderStyle, Bounds, Context, Edges, FontWeight, Hsla, PathBuilder, Render,
@@ -27,8 +29,15 @@ enum Screen {
   Difficulty,
   Playing {
     level: Level,
+    level_key: String,
     state: GameState,
     message: String,
+  },
+  Stats,
+  CustomSetup {
+    min: u8,
+    max: u8,
+    max_attempts: Option<usize>,
   },
 }
 
@@ -49,6 +58,8 @@ pub struct MobileGuessGame {
   transition: Option<Transition>,
   tick: u64,
   theme_override: bool,
+  stats: PlayerStats,
+  stats_path: Option<std::path::PathBuf>,
   #[cfg(target_os = "android")]
   created_at: std::time::Instant,
 }
@@ -69,11 +80,19 @@ impl MobileGuessGame {
       }
     }
 
+    let stats_path = default_stats_path();
+    let stats = stats_path
+      .as_deref()
+      .map(PlayerStats::load)
+      .unwrap_or_default();
+
     let this = Self {
       screen: Screen::Difficulty,
       transition: None,
       tick: 0,
       theme_override: false,
+      stats,
+      stats_path,
       #[cfg(target_os = "android")]
       created_at: std::time::Instant::now(),
     };
@@ -126,8 +145,15 @@ impl MobileGuessGame {
       Level::Hard => "One of these 20 random numbers in 1–100 is the target.".to_string(),
       Level::Extreme => "One of these 20 random numbers in 1–250 is the target.".to_string(),
     };
+    let level_key = MODES
+      .iter()
+      .find(|m| std::mem::discriminant(&m.level) == std::mem::discriminant(&level))
+      .map(|m| m.name)
+      .unwrap_or("Custom")
+      .to_string();
     let target = Screen::Playing {
       level,
+      level_key,
       state,
       message,
     };
@@ -174,7 +200,13 @@ impl MobileGuessGame {
       self.finish_transition(cx);
       return;
     }
-    if let Screen::Playing { state, message, .. } = &mut self.screen {
+    if let Screen::Playing {
+      level_key,
+      state,
+      message,
+      ..
+    } = &mut self.screen
+    {
       if state.won() || state.lost() {
         return;
       }
@@ -183,11 +215,19 @@ impl MobileGuessGame {
       }
       match state.guess(number) {
         GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
-        GuessResult::Won { .. } => {
+        GuessResult::Won { attempts } => {
           *message = format!("Target locked! Frequency {number} confirmed.");
+          self.stats.record_win(level_key, attempts);
+          if let Some(path) = &self.stats_path {
+            self.stats.save(path);
+          }
         }
         GuessResult::Lost { .. } => {
           *message = format!("Out of tries — the number was {}.", state.secret);
+          self.stats.record_loss(level_key);
+          if let Some(path) = &self.stats_path {
+            self.stats.save(path);
+          }
         }
         GuessResult::TooLow | GuessResult::TooHigh => {
           let dir = if number < state.secret {
@@ -416,7 +456,9 @@ impl MobileGuessGame {
         level,
         state,
         message,
+        ..
       } => self.render_playing(palette, *level, state, message, cx, ScreenFade::Out),
+      _ => div().into_any_element(),
     };
     let destination: gpui::AnyElement = match &trans.target {
       Screen::Difficulty => self.render_menu(palette, cx, ScreenFade::In),
@@ -424,7 +466,9 @@ impl MobileGuessGame {
         level,
         state,
         message,
+        ..
       } => self.render_playing(palette, *level, state, message, cx, ScreenFade::In),
+      _ => div().into_any_element(),
     };
 
     div()
@@ -624,7 +668,55 @@ impl MobileGuessGame {
           .mb(px(12.0))
           .child("— SELECT SECTOR DENSITY —"),
       )
-      .child(cards);
+      .child(cards)
+      .child(
+        div()
+          .flex()
+          .gap(px(10.0))
+          .mt(px(12.0))
+          .child(
+            div()
+              .id("mobile-custom")
+              .px(px(14.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .border_1()
+              .border_color(rgba(border_subtle(palette.muted)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child("CUSTOM")
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::CustomSetup {
+                  min: 1,
+                  max: 100,
+                  max_attempts: Some(10),
+                };
+                cx.notify();
+              })),
+          )
+          .child(
+            div()
+              .id("mobile-stats")
+              .px(px(14.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .border_1()
+              .border_color(rgba(border_subtle(palette.muted)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.foreground))
+              .child(format!("STATS ({})", self.stats.current_streak))
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::Stats;
+                cx.notify();
+              })),
+          ),
+      );
     let content = match fade {
       ScreenFade::None => content.into_any_element(),
       ScreenFade::Out => content
@@ -666,21 +758,64 @@ impl MobileGuessGame {
     let is_low_active = last_dir == Some(GuessDirection::Low);
     let is_high_active = last_dir == Some(GuessDirection::High);
 
-    let mode_pill = div().w_full().flex().justify_center().child(
+    let hint_pill = if let Some(hint) = &state.hint_text {
       div()
-        .px(px(12.0))
+        .px(px(10.0))
         .py(px(3.0))
         .h(px(MODE_PILL_HEIGHT))
         .rounded_full()
         .bg(rgba(accent_soft(palette.accent)))
         .border_1()
-        .border_color(rgba(border_subtle(palette.accent)))
+        .border_color(rgb(palette.accent))
         .font_family(MONO_FONT)
         .text_xs()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.accent))
-        .child(level.pill_label()),
-    );
+        .child(hint.clone())
+        .into_any_element()
+    } else {
+      div()
+        .id("mobile-hint")
+        .px(px(10.0))
+        .py(px(3.0))
+        .h(px(MODE_PILL_HEIGHT))
+        .rounded_full()
+        .bg(rgb(palette.surface))
+        .border_1()
+        .border_color(rgba(border_subtle(palette.muted)))
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(palette.muted))
+        .child("HINT")
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.trigger_hint(cx);
+        }))
+        .into_any_element()
+    };
+
+    let mode_pill = div()
+      .w_full()
+      .flex()
+      .justify_center()
+      .items_center()
+      .gap(px(8.0))
+      .child(
+        div()
+          .px(px(12.0))
+          .py(px(3.0))
+          .h(px(MODE_PILL_HEIGHT))
+          .rounded_full()
+          .bg(rgba(accent_soft(palette.accent)))
+          .border_1()
+          .border_color(rgba(border_subtle(palette.accent)))
+          .font_family(MONO_FONT)
+          .text_xs()
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.accent))
+          .child(level.pill_label()),
+      )
+      .child(hint_pill);
 
     let dir_low = div()
       .w(px(58.0))
@@ -883,6 +1018,379 @@ impl MobileGuessGame {
         .with_animation("play-in", content_in_anim(), |el, d| el.opacity(d))
         .into_any_element(),
     }
+  }
+
+  fn trigger_hint(&mut self, cx: &mut Context<Self>) {
+    if let Screen::Playing { state, .. } = &mut self.screen
+      && !state.won()
+      && !state.lost()
+    {
+      state.use_hint();
+      cx.notify();
+    }
+  }
+
+  fn start_custom_game(&mut self, min: u8, max: u8, max_attempts: Option<usize>, cx: &mut Context<Self>) {
+    let state = GameState::new_custom(min, max, max_attempts);
+    self.transition = None;
+    self.screen = Screen::Playing {
+      level: Level::Hard,
+      level_key: "Custom".to_string(),
+      state,
+      message: format!("Custom range {min}–{max}. Good luck!"),
+    };
+    cx.notify();
+  }
+
+  fn render_stats(&self, palette: GuiPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let mut rows = Vec::new();
+    for name in ["Easy", "Medium", "Hard", "Extreme", "Custom"] {
+      let s = self.stats.by_level.get(name).cloned().unwrap_or_default();
+      let best = s
+        .best_attempts
+        .map(|b| b.to_string())
+        .unwrap_or_else(|| "—".to_string());
+      rows.push(
+        div()
+          .flex()
+          .justify_between()
+          .items_center()
+          .px(px(12.0))
+          .py(px(8.0))
+          .rounded(px(8.0))
+          .bg(rgb(palette.surface))
+          .border_1()
+          .border_color(rgba(border_subtle(palette.muted)))
+          .font_family(MONO_FONT)
+          .text_xs()
+          .child(
+            div()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child(name),
+          )
+          .child(
+            div()
+              .text_color(rgb(palette.foreground))
+              .child(format!(
+                "{}W/{}P ({}%) · Best: {}",
+                s.games_won,
+                s.games_played,
+                s.win_rate_pct(),
+                best
+              )),
+          ),
+      );
+    }
+
+    div()
+      .flex_1()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(16.0))
+      .child(
+        div()
+          .w_full()
+          .max_w(px(360.0))
+          .flex()
+          .flex_col()
+          .gap(px(10.0))
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_base()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child("PLAYER STATS"),
+          )
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_xs()
+              .text_color(rgb(palette.foreground))
+              .child(format!(
+                "Streak: {} · Best: {}",
+                self.stats.current_streak, self.stats.best_streak
+              )),
+          )
+          .children(rows)
+          .child(
+            div()
+              .flex()
+              .gap(px(10.0))
+              .mt(px(6.0))
+              .child(
+                div()
+                  .id("mobile-stats-back")
+                  .px(px(14.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.accent))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(palette.background))
+                  .child("BACK")
+                  .on_click(cx.listener(|this, _, _, cx| {
+                    this.screen = Screen::Difficulty;
+                    cx.notify();
+                  })),
+              )
+              .child(
+                div()
+                  .id("mobile-stats-reset")
+                  .px(px(14.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.surface))
+                  .border_1()
+                  .border_color(rgba(border_subtle(palette.muted)))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .text_color(rgb(palette.muted))
+                  .child("RESET")
+                  .on_click(cx.listener(|this, _, _, cx| {
+                    this.stats = PlayerStats::default();
+                    if let Some(path) = &this.stats_path {
+                      this.stats.save(path);
+                    }
+                    cx.notify();
+                  })),
+              ),
+          ),
+      )
+      .into_any_element()
+  }
+
+  fn render_custom_setup(
+    &self,
+    palette: GuiPalette,
+    min: u8,
+    max: u8,
+    max_attempts: Option<usize>,
+    cx: &mut Context<Self>,
+  ) -> gpui::AnyElement {
+    let tries_label = max_attempts
+      .map(|a| a.to_string())
+      .unwrap_or_else(|| "UNLIMITED".to_string());
+
+    div()
+      .flex_1()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(16.0))
+      .child(
+        div()
+          .w_full()
+          .max_w(px(340.0))
+          .flex()
+          .flex_col()
+          .gap(px(10.0))
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_base()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child("CUSTOM MODE"),
+          )
+          .child(
+            div()
+              .flex()
+              .justify_between()
+              .items_center()
+              .px(px(12.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .child(format!("MIN: {min}"))
+              .child(
+                div()
+                  .flex()
+                  .gap(px(8.0))
+                  .child(
+                    div()
+                      .id("m-min-dec")
+                      .px(px(10.0))
+                      .py(px(4.0))
+                      .bg(rgb(palette.background))
+                      .rounded(px(6.0))
+                      .child("-")
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        if let Screen::CustomSetup { min, .. } = &mut this.screen {
+                          *min = min.saturating_sub(5).max(1);
+                          cx.notify();
+                        }
+                      })),
+                  )
+                  .child(
+                    div()
+                      .id("m-min-inc")
+                      .px(px(10.0))
+                      .py(px(4.0))
+                      .bg(rgb(palette.background))
+                      .rounded(px(6.0))
+                      .child("+")
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        if let Screen::CustomSetup { min, max, .. } = &mut this.screen {
+                          *min = (*min + 5).min(max.saturating_sub(1));
+                          cx.notify();
+                        }
+                      })),
+                  ),
+              ),
+          )
+          .child(
+            div()
+              .flex()
+              .justify_between()
+              .items_center()
+              .px(px(12.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .child(format!("MAX: {max}"))
+              .child(
+                div()
+                  .flex()
+                  .gap(px(8.0))
+                  .child(
+                    div()
+                      .id("m-max-dec")
+                      .px(px(10.0))
+                      .py(px(4.0))
+                      .bg(rgb(palette.background))
+                      .rounded(px(6.0))
+                      .child("-")
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        if let Screen::CustomSetup { min, max, .. } = &mut this.screen {
+                          *max = max.saturating_sub(10).max(min.saturating_add(1));
+                          cx.notify();
+                        }
+                      })),
+                  )
+                  .child(
+                    div()
+                      .id("m-max-inc")
+                      .px(px(10.0))
+                      .py(px(4.0))
+                      .bg(rgb(palette.background))
+                      .rounded(px(6.0))
+                      .child("+")
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        if let Screen::CustomSetup { max, .. } = &mut this.screen {
+                          *max = (*max + 10).min(250);
+                          cx.notify();
+                        }
+                      })),
+                  ),
+              ),
+          )
+          .child(
+            div()
+              .flex()
+              .justify_between()
+              .items_center()
+              .px(px(12.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .child(format!("TRIES: {tries_label}"))
+              .child(
+                div()
+                  .flex()
+                  .gap(px(8.0))
+                  .child(
+                    div()
+                      .id("m-tries-dec")
+                      .px(px(10.0))
+                      .py(px(4.0))
+                      .bg(rgb(palette.background))
+                      .rounded(px(6.0))
+                      .child("-")
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        if let Screen::CustomSetup { max_attempts, .. } = &mut this.screen {
+                          *max_attempts = match *max_attempts {
+                            Some(n) if n > 1 => Some(n - 1),
+                            Some(_) => None,
+                            None => Some(20),
+                          };
+                          cx.notify();
+                        }
+                      })),
+                  )
+                  .child(
+                    div()
+                      .id("m-tries-inc")
+                      .px(px(10.0))
+                      .py(px(4.0))
+                      .bg(rgb(palette.background))
+                      .rounded(px(6.0))
+                      .child("+")
+                      .on_click(cx.listener(|this, _, _, cx| {
+                        if let Screen::CustomSetup { max_attempts, .. } = &mut this.screen {
+                          *max_attempts = match *max_attempts {
+                            Some(n) => Some((n + 1).min(50)),
+                            None => Some(1),
+                          };
+                          cx.notify();
+                        }
+                      })),
+                  ),
+              ),
+          )
+          .child(
+            div()
+              .flex()
+              .gap(px(10.0))
+              .mt(px(6.0))
+              .child(
+                div()
+                  .id("m-custom-start")
+                  .px(px(14.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.accent))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(palette.background))
+                  .child("START")
+                  .on_click(cx.listener(move |this, _, _, cx| {
+                    this.start_custom_game(min, max, max_attempts, cx);
+                  })),
+              )
+              .child(
+                div()
+                  .id("m-custom-back")
+                  .px(px(14.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.surface))
+                  .border_1()
+                  .border_color(rgba(border_subtle(palette.muted)))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .text_color(rgb(palette.muted))
+                  .child("BACK")
+                  .on_click(cx.listener(|this, _, _, cx| {
+                    this.screen = Screen::Difficulty;
+                    cx.notify();
+                  })),
+              ),
+          ),
+      )
+      .into_any_element()
   }
 
   fn render_numberline(&self, palette: GuiPalette, state: &GameState) -> gpui::AnyElement {
@@ -1591,7 +2099,14 @@ impl Render for MobileGuessGame {
           level,
           state,
           message,
+          ..
         } => self.render_playing(palette, *level, state, message, cx, ScreenFade::None),
+        Screen::Stats => self.render_stats(palette, cx),
+        Screen::CustomSetup {
+          min,
+          max,
+          max_attempts,
+        } => self.render_custom_setup(palette, *min, *max, *max_attempts, cx),
       },
     };
 
@@ -1638,8 +2153,10 @@ fn pill_button(
   div()
     .id(id)
     .px(px(12.0))
-    .py(px(6.0))
     .h(px(PILL_HEIGHT))
+    .flex()
+    .items_center()
+    .justify_center()
     .rounded_full()
     .border_1()
     .border_color(rgba(border_strong(palette.accent)))

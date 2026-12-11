@@ -2854,6 +2854,8 @@ dependencies = [
  "log",
  "oslog",
  "rand 0.10.4",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

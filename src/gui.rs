@@ -1,4 +1,6 @@
-use crate::game::{GameState, GuessDirection, Level, MODES};
+use crate::game::{
+  GameState, GuessDirection, GuessResult, Level, MODES, PlayerStats, default_stats_path,
+};
 #[path = "gui_theme.rs"]
 mod gui_theme;
 use gpui_kit::{
@@ -41,8 +43,20 @@ fn key_bindings() -> [KeyBinding; 4] {
 }
 
 enum Screen {
-  Menu { selected: usize },
-  Playing { level: Level, state: GameState },
+  Menu {
+    selected: usize,
+  },
+  Playing {
+    level: Level,
+    level_key: String,
+    state: GameState,
+  },
+  Stats,
+  CustomSetup {
+    min: u8,
+    max: u8,
+    max_attempts: Option<usize>,
+  },
 }
 
 #[derive(Clone, Copy)]
@@ -64,11 +78,18 @@ pub struct GuessGameApp {
   tick: u64,
   win_selected: usize,
   confirm_quit: bool,
+  stats: PlayerStats,
+  stats_path: Option<std::path::PathBuf>,
 }
 
 impl GuessGameApp {
   pub fn new(initial_level: Option<Level>, window: &mut Window, cx: &mut Context<Self>) -> Self {
     cx.bind_keys(key_bindings());
+    let stats_path = default_stats_path();
+    let stats = stats_path
+      .as_deref()
+      .map(PlayerStats::load)
+      .unwrap_or_default();
     let screen = match initial_level {
       Some(level) => playing_screen(level),
       None => Screen::Menu { selected: 0 },
@@ -83,6 +104,8 @@ impl GuessGameApp {
       tick: 0,
       win_selected: 0,
       confirm_quit: false,
+      stats,
+      stats_path,
     }
   }
 
@@ -130,8 +153,16 @@ impl GuessGameApp {
       self.finish_transition(window, cx);
       return;
     }
-    if matches!(self.screen, Screen::Playing { .. }) {
-      self.begin_transition(Screen::Menu { selected: 0 }, window, cx);
+    match self.screen {
+      Screen::Playing { .. } => {
+        self.begin_transition(Screen::Menu { selected: 0 }, window, cx);
+      }
+      Screen::Menu { .. } => {}
+      Screen::Stats | Screen::CustomSetup { .. } => {
+        self.screen = Screen::Menu { selected: 0 };
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+      }
     }
   }
 
@@ -140,7 +171,10 @@ impl GuessGameApp {
       self.finish_transition(window, cx);
       return;
     }
-    let Screen::Playing { state, .. } = &mut self.screen else {
+    let Screen::Playing {
+      level_key, state, ..
+    } = &mut self.screen
+    else {
       return;
     };
     if state.won() || state.lost() {
@@ -150,8 +184,52 @@ impl GuessGameApp {
       return;
     }
 
-    state.guess(number);
+    let result = state.guess(number);
+    match result {
+      GuessResult::Won { attempts } => {
+        self.stats.record_win(level_key, attempts);
+        if let Some(path) = &self.stats_path {
+          self.stats.save(path);
+        }
+      }
+      GuessResult::Lost { .. } => {
+        self.stats.record_loss(level_key);
+        if let Some(path) = &self.stats_path {
+          self.stats.save(path);
+        }
+      }
+      _ => {}
+    }
     cx.notify();
+  }
+
+  fn start_custom_game(
+    &mut self,
+    min: u8,
+    max: u8,
+    max_attempts: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
+    let state = GameState::new_custom(min, max, max_attempts);
+    self.win_selected = 0;
+    self.screen = Screen::Playing {
+      level: Level::Hard,
+      level_key: "Custom".to_string(),
+      state,
+    };
+    window.focus(&self.focus_handle, cx);
+    cx.notify();
+  }
+
+  fn trigger_hint(&mut self, cx: &mut Context<Self>) {
+    if let Screen::Playing { state, .. } = &mut self.screen
+      && !state.won()
+      && !state.lost()
+    {
+      state.use_hint();
+      cx.notify();
+    }
   }
 
   fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -206,26 +284,37 @@ impl GuessGameApp {
       },
       Screen::Playing { level, state, .. } => {
         if state.won() || state.lost() {
+          let level = *level;
           match key {
             "enter" => {
-              let level = *level;
               if self.win_selected == 0 {
                 self.start_game(level, window, cx);
               } else {
                 self.show_menu(window, cx);
               }
             }
-            "y" => {
-              let level = *level;
-              self.start_game(level, window, cx);
-            }
+            "y" | "r" => self.start_game(level, window, cx),
             "n" => cx.quit(),
             _ => {}
           }
-        } else if state.max <= 10
-          && let Some(n) = key_to_easy_number(key)
-        {
-          self.guess(n, window, cx);
+        } else {
+          let level = *level;
+          match key {
+            "h" => self.trigger_hint(cx),
+            "r" => self.start_game(level, window, cx),
+            "escape" => self.show_menu(window, cx),
+            _ if state.max <= 10 => {
+              if let Some(n) = key_to_easy_number(key) {
+                self.guess(n, window, cx);
+              }
+            }
+            _ => {}
+          }
+        }
+      }
+      Screen::Stats | Screen::CustomSetup { .. } => {
+        if key == "escape" {
+          self.show_menu(window, cx);
         }
       }
     }
@@ -340,7 +429,17 @@ impl GuessGameApp {
   ) -> AnyElement {
     match screen {
       Screen::Menu { selected } => self.render_menu(palette, *selected, cx, fade),
-      Screen::Playing { level, state } => self.render_playing(palette, *level, state, cx, fade),
+      Screen::Playing {
+        level,
+        level_key,
+        state,
+      } => self.render_playing(palette, *level, level_key, state, cx, fade),
+      Screen::Stats => self.render_stats(palette, cx),
+      Screen::CustomSetup {
+        min,
+        max,
+        max_attempts,
+      } => self.render_custom_setup(palette, *min, *max, *max_attempts, cx),
     }
   }
 
@@ -691,7 +790,59 @@ impl GuessGameApp {
           .mb(px(14.0))
           .child("— SELECT SECTOR DENSITY —"),
       )
-      .child(cards);
+      .child(cards)
+      .child(
+        div()
+          .flex()
+          .gap(px(12.0))
+          .mt(px(14.0))
+          .child(
+            div()
+              .id("menu-custom")
+              .cursor_pointer()
+              .px(px(16.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .border_1()
+              .border_color(rgba(border_subtle(palette.muted)))
+              .hover(|s| s.border_color(rgb(palette.accent)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child("CUSTOM MODE")
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::CustomSetup {
+                  min: 1,
+                  max: 100,
+                  max_attempts: Some(10),
+                };
+                cx.notify();
+              })),
+          )
+          .child(
+            div()
+              .id("menu-stats")
+              .cursor_pointer()
+              .px(px(16.0))
+              .py(px(8.0))
+              .rounded(px(8.0))
+              .bg(rgb(palette.surface))
+              .border_1()
+              .border_color(rgba(border_subtle(palette.muted)))
+              .hover(|s| s.border_color(rgb(palette.accent)))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.foreground))
+              .child(format!("STATS (STREAK {})", self.stats.current_streak))
+              .on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::Stats;
+                cx.notify();
+              })),
+          ),
+      );
 
     let content = match fade {
       ScreenFade::None => content.into_any_element(),
@@ -724,6 +875,7 @@ impl GuessGameApp {
     &self,
     palette: GuiPalette,
     level: Level,
+    level_key: &str,
     state: &GameState,
     cx: &mut Context<Self>,
     fade: ScreenFade,
@@ -734,22 +886,74 @@ impl GuessGameApp {
     let is_low_active = last_dir == Some(GuessDirection::Low);
     let is_high_active = last_dir == Some(GuessDirection::High);
 
-    let mode_pill = div().w_full().flex().justify_center().child(
+    let mode_label = if level_key == "Custom" {
+      format!("CUSTOM · {}–{}", state.min, state.max)
+    } else {
+      level.pill_label().to_string()
+    };
+    let hint_chip = if let Some(hint) = &state.hint_text {
       div()
-        .px(px(12.0))
+        .px(px(10.0))
         .h(px(MODE_PILL_HEIGHT))
         .flex()
         .items_center()
         .rounded_full()
         .bg(rgba(accent_soft(palette.accent)))
         .border_1()
-        .border_color(rgba(border_subtle(palette.accent)))
+        .border_color(rgb(palette.accent))
         .font_family(MONO_FONT)
         .text_xs()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.accent))
-        .child(level.pill_label()),
-    );
+        .child(hint.clone())
+        .into_any_element()
+    } else {
+      div()
+        .id("btn-hint")
+        .cursor_pointer()
+        .px(px(10.0))
+        .h(px(MODE_PILL_HEIGHT))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(palette.surface))
+        .border_1()
+        .border_color(rgba(border_subtle(palette.muted)))
+        .hover(|s| s.border_color(rgb(palette.accent)))
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(palette.muted))
+        .child("HINT (H)")
+        .on_click(cx.listener(|this, _, _, cx| {
+          this.trigger_hint(cx);
+        }))
+        .into_any_element()
+    };
+
+    let mode_pill = div()
+      .w_full()
+      .flex()
+      .justify_center()
+      .items_center()
+      .gap(px(8.0))
+      .child(
+        div()
+          .px(px(12.0))
+          .h(px(MODE_PILL_HEIGHT))
+          .flex()
+          .items_center()
+          .rounded_full()
+          .bg(rgba(accent_soft(palette.accent)))
+          .border_1()
+          .border_color(rgba(border_subtle(palette.accent)))
+          .font_family(MONO_FONT)
+          .text_xs()
+          .font_weight(FontWeight::BOLD)
+          .text_color(rgb(palette.accent))
+          .child(mode_label),
+      )
+      .child(hint_chip);
 
     let dir_low = div()
       .w(px(64.0))
@@ -932,6 +1136,331 @@ impl GuessGameApp {
         .with_animation("play-in", content_in_anim(), |el, d| el.opacity(d))
         .into_any_element(),
     }
+  }
+
+  fn render_stats(&self, palette: GuiPalette, cx: &mut Context<Self>) -> AnyElement {
+    let mut rows = Vec::new();
+    for name in ["Easy", "Medium", "Hard", "Extreme", "Custom"] {
+      let s = self.stats.by_level.get(name).cloned().unwrap_or_default();
+      let best = s
+        .best_attempts
+        .map(|b| b.to_string())
+        .unwrap_or_else(|| "—".to_string());
+      rows.push(
+        div()
+          .flex()
+          .justify_between()
+          .items_center()
+          .px(px(14.0))
+          .py(px(10.0))
+          .rounded(px(8.0))
+          .bg(rgb(palette.surface))
+          .border_1()
+          .border_color(rgba(border_subtle(palette.muted)))
+          .font_family(MONO_FONT)
+          .text_xs()
+          .child(
+            div()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child(name),
+          )
+          .child(div().text_color(rgb(palette.foreground)).child(format!(
+            "{}W / {}P ({}%) · Best: {}",
+            s.games_won,
+            s.games_played,
+            s.win_rate_pct(),
+            best
+          ))),
+      );
+    }
+
+    div()
+      .flex_1()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(20.0))
+      .child(
+        div()
+          .w_full()
+          .max_w(px(480.0))
+          .flex()
+          .flex_col()
+          .gap(px(12.0))
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_lg()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child("PLAYER STATS"),
+          )
+          .child(
+            div()
+              .flex()
+              .gap(px(12.0))
+              .font_family(MONO_FONT)
+              .text_xs()
+              .text_color(rgb(palette.foreground))
+              .child(format!("Current Streak: {}", self.stats.current_streak))
+              .child("·")
+              .child(format!("Best Streak: {}", self.stats.best_streak)),
+          )
+          .children(rows)
+          .child(
+            div()
+              .flex()
+              .gap(px(10.0))
+              .mt(px(8.0))
+              .child(
+                div()
+                  .id("stats-back")
+                  .cursor_pointer()
+                  .px(px(16.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.accent))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(palette.background))
+                  .child("BACK")
+                  .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_menu(window, cx);
+                  })),
+              )
+              .child(
+                div()
+                  .id("stats-reset")
+                  .cursor_pointer()
+                  .px(px(16.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.surface))
+                  .border_1()
+                  .border_color(rgba(border_subtle(palette.muted)))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .text_color(rgb(palette.muted))
+                  .child("RESET STATS")
+                  .on_click(cx.listener(|this, _, _, cx| {
+                    this.stats = PlayerStats::default();
+                    if let Some(path) = &this.stats_path {
+                      this.stats.save(path);
+                    }
+                    cx.notify();
+                  })),
+              ),
+          ),
+      )
+      .into_any_element()
+  }
+
+  fn render_custom_setup(
+    &self,
+    palette: GuiPalette,
+    min: u8,
+    max: u8,
+    max_attempts: Option<usize>,
+    cx: &mut Context<Self>,
+  ) -> AnyElement {
+    type StepperAction = Box<dyn Fn(&mut GuessGameApp, &mut Context<GuessGameApp>)>;
+    let stepper = |id_dec: &'static str,
+                   id_inc: &'static str,
+                   label: &'static str,
+                   val: String,
+                   on_dec: StepperAction,
+                   on_inc: StepperAction| {
+      div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(8.0))
+        .bg(rgb(palette.surface))
+        .border_1()
+        .border_color(rgba(border_subtle(palette.muted)))
+        .font_family(MONO_FONT)
+        .text_xs()
+        .child(div().text_color(rgb(palette.muted)).child(label))
+        .child(
+          div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+              div()
+                .id(id_dec)
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(rgb(palette.background))
+                .text_color(rgb(palette.foreground))
+                .child("-")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                  on_dec(this, cx);
+                })),
+            )
+            .child(
+              div()
+                .min_w(px(56.0))
+                .flex()
+                .justify_center()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(palette.accent))
+                .child(val),
+            )
+            .child(
+              div()
+                .id(id_inc)
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(rgb(palette.background))
+                .text_color(rgb(palette.foreground))
+                .child("+")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                  on_inc(this, cx);
+                })),
+            ),
+        )
+    };
+
+    let tries_label = max_attempts
+      .map(|a| a.to_string())
+      .unwrap_or_else(|| "UNLIMITED".to_string());
+
+    div()
+      .flex_1()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(20.0))
+      .child(
+        div()
+          .w_full()
+          .max_w(px(420.0))
+          .flex()
+          .flex_col()
+          .gap(px(12.0))
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_lg()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child("CUSTOM MODE"),
+          )
+          .child(stepper(
+            "min-dec",
+            "min-inc",
+            "MIN",
+            min.to_string(),
+            Box::new(|this, cx| {
+              if let Screen::CustomSetup { min, .. } = &mut this.screen {
+                *min = min.saturating_sub(5).max(1);
+                cx.notify();
+              }
+            }),
+            Box::new(|this, cx| {
+              if let Screen::CustomSetup { min, max, .. } = &mut this.screen {
+                *min = (*min + 5).min(max.saturating_sub(1));
+                cx.notify();
+              }
+            }),
+          ))
+          .child(stepper(
+            "max-dec",
+            "max-inc",
+            "MAX",
+            max.to_string(),
+            Box::new(|this, cx| {
+              if let Screen::CustomSetup { min, max, .. } = &mut this.screen {
+                *max = max.saturating_sub(10).max(min.saturating_add(1));
+                cx.notify();
+              }
+            }),
+            Box::new(|this, cx| {
+              if let Screen::CustomSetup { max, .. } = &mut this.screen {
+                *max = (*max + 10).min(250);
+                cx.notify();
+              }
+            }),
+          ))
+          .child(stepper(
+            "tries-dec",
+            "tries-inc",
+            "TRIES",
+            tries_label,
+            Box::new(|this, cx| {
+              if let Screen::CustomSetup { max_attempts, .. } = &mut this.screen {
+                *max_attempts = match *max_attempts {
+                  Some(n) if n > 1 => Some(n - 1),
+                  Some(_) => None,
+                  None => Some(20),
+                };
+                cx.notify();
+              }
+            }),
+            Box::new(|this, cx| {
+              if let Screen::CustomSetup { max_attempts, .. } = &mut this.screen {
+                *max_attempts = match *max_attempts {
+                  Some(n) => Some((n + 1).min(50)),
+                  None => Some(1),
+                };
+                cx.notify();
+              }
+            }),
+          ))
+          .child(
+            div()
+              .flex()
+              .gap(px(10.0))
+              .mt(px(8.0))
+              .child(
+                div()
+                  .id("custom-start")
+                  .cursor_pointer()
+                  .px(px(16.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.accent))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .font_weight(FontWeight::BOLD)
+                  .text_color(rgb(palette.background))
+                  .child("START GAME")
+                  .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_custom_game(min, max, max_attempts, window, cx);
+                  })),
+              )
+              .child(
+                div()
+                  .id("custom-back")
+                  .cursor_pointer()
+                  .px(px(16.0))
+                  .py(px(8.0))
+                  .rounded(px(8.0))
+                  .bg(rgb(palette.surface))
+                  .border_1()
+                  .border_color(rgba(border_subtle(palette.muted)))
+                  .font_family(MONO_FONT)
+                  .text_xs()
+                  .text_color(rgb(palette.muted))
+                  .child("BACK")
+                  .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_menu(window, cx);
+                  })),
+              ),
+          ),
+      )
+      .into_any_element()
   }
 
   fn render_numberline(&self, palette: GuiPalette, state: &GameState) -> AnyElement {
@@ -1742,7 +2271,17 @@ impl Render for GuessGameApp {
 
 fn playing_screen(level: Level) -> Screen {
   let state = GameState::new(level);
-  Screen::Playing { level, state }
+  let level_key = MODES
+    .iter()
+    .find(|m| std::mem::discriminant(&m.level) == std::mem::discriminant(&level))
+    .map(|m| m.name)
+    .unwrap_or("Custom")
+    .to_string();
+  Screen::Playing {
+    level,
+    level_key,
+    state,
+  }
 }
 
 fn key_to_easy_number(key: &str) -> Option<u8> {

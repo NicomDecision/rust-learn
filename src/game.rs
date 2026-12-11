@@ -1,5 +1,8 @@
 use rand::RngExt;
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -122,13 +125,20 @@ pub struct GameState {
   pub attempts: usize,
   pub guesses: Vec<u8>,
   pub max_attempts: Option<usize>,
+  pub hint_used: bool,
+  pub hint_text: Option<String>,
   buttons: Vec<u8>,
 }
 
 impl GameState {
   pub fn new(level: Level) -> Self {
-    let min = level.min();
-    let max = level.max();
+    Self::new_custom(level.min(), level.max(), level.max_attempts())
+  }
+
+  pub fn new_custom(min: u8, max: u8, max_attempts: Option<usize>) -> Self {
+    let min = min.max(1);
+    let max = max.max(min.saturating_add(1)).min(250);
+    let max_attempts = max_attempts.map(|a| a.max(1));
     let secret = rand::rng().random_range(min..=max);
     let mut state = Self {
       secret,
@@ -138,23 +148,42 @@ impl GameState {
       max_bound: max,
       attempts: 0,
       guesses: Vec::new(),
-      max_attempts: level.max_attempts(),
+      max_attempts,
+      hint_used: false,
+      hint_text: None,
       buttons: Vec::new(),
     };
     state.buttons = state.build_buttons();
     state
   }
 
-  // Hard (max > 50) offers 20 choices per turn, other wide levels 10.
-  fn button_count(&self) -> usize {
-    if self.max > 50 { 20 } else { 10 }
+  pub fn use_hint(&mut self) -> Option<&str> {
+    if self.hint_used {
+      return None;
+    }
+    self.hint_used = true;
+    let parity = if self.secret.is_multiple_of(2) {
+      "EVEN"
+    } else {
+      "ODD"
+    };
+    self.hint_text = Some(format!("HINT: Secret is {parity}"));
+    self.hint_text.as_deref()
   }
 
-  // Buttons the player may pick this turn. Easy shows a fixed 1-10 grid;
-  // wider levels show a random subset with the secret always included. Stored
-  // and only rebuilt on a wrong guess so the set never changes between renders.
+  // Hard (max > 50) offers 20 choices per turn, other wide levels 10.
+  fn button_count(&self) -> usize {
+    if self.max.saturating_sub(self.min) >= 50 {
+      20
+    } else {
+      10
+    }
+  }
+
+  // Buttons the player may pick this turn. Small ranges (<= 10) show all
+  // numbers; wider levels show a random subset with the secret always included.
   fn build_buttons(&self) -> Vec<u8> {
-    if self.max <= 10 {
+    if self.max.saturating_sub(self.min) < 10 {
       return (self.min..=self.max).collect();
     }
     let count = self.button_count();
@@ -280,6 +309,73 @@ impl GameState {
   }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LevelStats {
+  pub games_played: u32,
+  pub games_won: u32,
+  pub best_attempts: Option<usize>,
+}
+
+impl LevelStats {
+  pub fn win_rate_pct(&self) -> u32 {
+    (self.games_won * 100)
+      .checked_div(self.games_played)
+      .unwrap_or(0)
+  }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlayerStats {
+  pub current_streak: u32,
+  pub best_streak: u32,
+  pub by_level: HashMap<String, LevelStats>,
+}
+
+impl PlayerStats {
+  pub fn record_win(&mut self, level_key: &str, attempts: usize) {
+    self.current_streak += 1;
+    self.best_streak = self.best_streak.max(self.current_streak);
+    let entry = self.by_level.entry(level_key.to_string()).or_default();
+    entry.games_played += 1;
+    entry.games_won += 1;
+    entry.best_attempts = Some(match entry.best_attempts {
+      Some(best) => best.min(attempts),
+      None => attempts,
+    });
+  }
+
+  pub fn record_loss(&mut self, level_key: &str) {
+    self.current_streak = 0;
+    let entry = self.by_level.entry(level_key.to_string()).or_default();
+    entry.games_played += 1;
+  }
+
+  pub fn load(path: &Path) -> Self {
+    std::fs::read_to_string(path)
+      .ok()
+      .and_then(|s| serde_json::from_str(&s).ok())
+      .unwrap_or_default()
+  }
+
+  pub fn save(&self, path: &Path) {
+    if let Some(parent) = path.parent() {
+      let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(self) {
+      let _ = std::fs::write(path, json);
+    }
+  }
+}
+
+pub fn default_stats_path() -> Option<PathBuf> {
+  if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+    return Some(PathBuf::from(xdg).join("guess-game").join("stats.json"));
+  }
+  std::env::var("HOME")
+    .ok()
+    .map(|h| PathBuf::from(h).join(".guess-game").join("stats.json"))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -294,6 +390,8 @@ mod tests {
       attempts: 0,
       guesses: Vec::new(),
       max_attempts: None,
+      hint_used: false,
+      hint_text: None,
       buttons: Vec::new(),
     };
     state.buttons = state.build_buttons();
@@ -533,5 +631,46 @@ mod tests {
     assert_eq!((state.min_bound, state.max_bound), (50, 50));
     assert_eq!(state.proximity(), Proximity::Win);
     assert_eq!(state.narrowed_pct(), 100);
+  }
+
+  #[test]
+  fn custom_mode_clamps_and_plays() {
+    let state = GameState::new_custom(50, 40, Some(0));
+    assert_eq!(state.min, 50);
+    assert_eq!(state.max, 51);
+    assert_eq!(state.max_attempts, Some(1));
+    assert!(state.secret >= 50 && state.secret <= 51);
+  }
+
+  #[test]
+  fn hint_is_free_and_single_use() {
+    let mut state = GameState::new(Level::Easy);
+    state.secret = 4;
+    assert!(!state.hint_used);
+    let hint = state.use_hint();
+    assert_eq!(hint, Some("HINT: Secret is EVEN"));
+    assert!(state.hint_used);
+    assert_eq!(state.attempts, 0);
+    assert_eq!(state.use_hint(), None);
+  }
+
+  #[test]
+  fn stats_track_streaks_and_roundtrip() {
+    let mut stats = PlayerStats::default();
+    stats.record_win("Easy", 3);
+    stats.record_win("Easy", 2);
+    assert_eq!(stats.current_streak, 2);
+    assert_eq!(stats.best_streak, 2);
+    assert_eq!(stats.by_level["Easy"].best_attempts, Some(2));
+    stats.record_loss("Easy");
+    assert_eq!(stats.current_streak, 0);
+    assert_eq!(stats.best_streak, 2);
+    assert_eq!(stats.by_level["Easy"].win_rate_pct(), 66);
+
+    let tmp = std::env::temp_dir().join("guess_game_test_stats.json");
+    stats.save(&tmp);
+    let loaded = PlayerStats::load(&tmp);
+    assert_eq!(stats, loaded);
+    let _ = std::fs::remove_file(tmp);
   }
 }
