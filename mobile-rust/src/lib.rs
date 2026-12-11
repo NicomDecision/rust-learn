@@ -3,10 +3,14 @@
 // dead. Silence that here without weakening the lint on real mobile targets.
 #![cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 mod mobile_gui;
 
 mod game;
 mod gui_theme;
+mod i18n;
+mod settings;
 
 #[cfg(target_os = "android")]
 use gpui::{App, Application, WindowOptions, prelude::*};

@@ -3271,8 +3271,10 @@ dependencies = [
  "gpui-kit",
  "rand 0.10.4",
  "ratatui",
+ "rust-i18n",
  "serde",
  "serde_json",
+ "sys-locale",
 ]
 
 [[package]]

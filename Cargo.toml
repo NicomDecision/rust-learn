@@ -11,5 +11,7 @@ rand = "0.10.4"
 crossterm = "0.29.0"
 gpui-kit = "0.12.0"
 ratatui = "0.30.2"
+rust-i18n = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sys-locale = "0.3"
