@@ -23,7 +23,7 @@ Two independent crates, not a Cargo workspace:
 
 Run Cargo commands in each directory or use `--manifest-path`.
 
-`mobile-rust/src/game.rs` and `mobile-rust/src/gui_theme.rs` are symlinks into root `src/`. Edit the root files; do not replace the symlinks with copies.
+`mobile-rust/src/game.rs`, `mobile-rust/src/gui_theme.rs`, `mobile-rust/src/i18n.rs`, and `mobile-rust/src/settings.rs` are symlinks into root `src/`; `mobile-rust/locales` symlinks to root `locales/`. Edit the root files; do not replace the symlinks with copies.
 
 ## Commands
 
@@ -65,23 +65,40 @@ xcodebuild -project ios/GuessGame.xcodeproj -scheme GuessGame -destination 'gene
 ```
 src/
   main.rs            # entry point, clap args, GUI default / --cli dispatch
-  lib.rs             # exports cli, game, gui
+  lib.rs             # inits i18n; exports cli, game, gui, i18n, settings
   game.rs            # game logic (GameState, modes, buttons) + unit tests
   gui.rs             # GPUI Kit desktop frontend
   gui_theme.rs       # color palette
   cli.rs             # Ratatui terminal frontend
+  i18n.rs            # Lang, system-locale detection, fallback, key-parity test
+  settings.rs        # persisted language/theme overrides (settings.json)
   splash_title.txt   # rendered title asset
+locales/
+  en.yml             # English strings (flat dotted keys)
+  uk.yml             # Ukrainian strings
 mobile-rust/
   src/lib.rs         # Android/iOS entry points, bundled fonts, iOS panic guard
-  src/mobile_gui.rs  # touch-first mobile frontend, theme toggle
+  src/mobile_gui.rs  # touch-first mobile frontend, settings screen
   src/game.rs        # symlink -> ../../src/game.rs
   src/gui_theme.rs   # symlink -> ../../src/gui_theme.rs
+  src/i18n.rs        # symlink -> ../../src/i18n.rs
+  src/settings.rs    # symlink -> ../../src/settings.rs
+  locales            # symlink -> ../locales
   assets/fonts/      # DejaVu Sans Mono
 android/             # Gradle APK host (minSdk 26, target 35, arm64-v8a)
 ios/                 # XcodeGen + UIKit host
 .github/actions/     # setup, build-android, build-ios composites
 .github/workflows/   # test.yml, release.yml
 ```
+
+## Localization and settings
+
+- Supported languages are English (`en`) and Ukrainian (`uk`). `src/i18n.rs` detects the OS locale with `sys-locale` (desktop, Android, and iOS), maps `uk*` to Ukrainian, and falls back to English for everything else. Missing keys fall back through `rust-i18n`'s `fallback = "en"`.
+- `rust_i18n::i18n!("locales", fallback = "en")` is invoked once in each crate root (`src/lib.rs`, `mobile-rust/src/lib.rs`). Strings live in `locales/en.yml` / `locales/uk.yml` as flat dotted keys; keep the two files' key sets identical (enforced by a test in `src/i18n.rs`).
+- User overrides are stored in `~/.guess-game/settings.json` via `src/settings.rs`: `language` and `theme`, each `null` meaning "follow system". The file sits beside `stats.json`.
+- All three frontends have a Settings screen (desktop: title-bar gear + menu entry; mobile: settings pill; CLI: menu entry exposing language only — the terminal has no theme). Selecting a language or theme applies immediately and is persisted.
+- Keep `PlayerStats.by_level` keys and `level_key` as canonical English (`Level::stat_key()`, `Mode.name`). Localize only for display (`Level::label()`, `Level::difficulty_meta()`, `Level::pill_label()`, `Proximity::label()`); translating persisted keys would orphan saved stats.
+- Prefer `Label: N` phrasing over inflected sentences so Ukrainian plurals need no special handling.
 
 ## Conventions and gotchas
 
@@ -94,6 +111,6 @@ ios/                 # XcodeGen + UIKit host
 - Waydroid deployment requires a connected ADB device (`ANDROID_SERIAL` selects it). Launch only after ADB confirms the APK update succeeded; package presence alone can match an older install.
 - Android back gesture requires a second back swipe within 2 seconds to exit (API 34+).
 - iOS build/package requires macOS + Xcode 15+. `ios/project.yml` runs `cargo build` as a pre-build step for device and simulator. Linux CI only cross-checks `aarch64-apple-ios` without `os-logging`.
-- Mobile UI follows the system theme until the user toggles it. Animations are skipped when `reduce_motion` is enabled.
+- Mobile UI follows the system theme until the user picks one in Settings; an explicit override stops system changes from replacing it. Language follows the system locale until overridden. Animations are skipped when `reduce_motion` is enabled.
 - CI: `.github/workflows/test.yml` runs desktop tests, mobile tests, and iOS cross-check on PRs, and builds the APK and unsigned IPA on `workflow_dispatch` (or `workflow_call` without `skip-mobile-builds`). PR runs cancel superseded runs. `release.yml` calls tests with `skip-mobile-builds`, bumps the patch version, builds Linux/macOS/APK/IPA artifacts, then creates the tag and publishes the release only after all builds succeed.
 - Version bumps are automated in `release.yml`; do not bump `Cargo.toml` version by hand on `main`.
