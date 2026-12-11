@@ -1,4 +1,6 @@
 use crate::game::{GameState, GuessResult, Level, MODES, PlayerStats, default_stats_path};
+use crate::i18n::{self, Lang};
+use crate::settings::{Settings, default_settings_path};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
   Frame,
@@ -7,6 +9,7 @@ use ratatui::{
   text::{Line, Span},
   widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph},
 };
+use rust_i18n::t;
 use std::time::Duration;
 
 const TITLE_ART: &str = include_str!("splash_title.txt");
@@ -37,6 +40,9 @@ enum Screen {
     secret: u8,
     attempts: usize,
   },
+  Settings {
+    selected: usize,
+  },
 }
 
 pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
@@ -46,6 +52,12 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
     .as_deref()
     .map(PlayerStats::load)
     .unwrap_or_default();
+  let settings_path = default_settings_path();
+  let mut settings = settings_path
+    .as_deref()
+    .map(Settings::load)
+    .unwrap_or_default();
+  i18n::apply(settings.language);
   let mut screen = match initial_level {
     Some(level) => {
       let level_key = MODES
@@ -59,7 +71,7 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
         level_key,
         state: GameState::new(level),
         input: String::new(),
-        message: "Guess a number! (Press 'h' for hint)".into(),
+        message: t!("cli.prompt").to_string(),
       }
     }
     None => Screen::Splash { selected: 0 },
@@ -68,7 +80,7 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
   let mut confirm_quit = false;
 
   loop {
-    terminal.draw(|frame| draw(frame, &screen, &stats, tick, confirm_quit))?;
+    terminal.draw(|frame| draw(frame, &screen, &stats, &settings, tick, confirm_quit))?;
     if event::poll(Duration::from_millis(80))?
       && let Event::Key(key) = event::read()?
       && key.kind == KeyEventKind::Press
@@ -80,12 +92,19 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
         }
       } else if key.code == KeyCode::Esc {
         match screen {
-          Screen::Stats | Screen::CustomSetup { .. } => {
+          Screen::Stats | Screen::CustomSetup { .. } | Screen::Settings { .. } => {
             screen = Screen::Splash { selected: 0 };
           }
           _ => confirm_quit = true,
         }
-      } else if handle_key(&mut screen, &mut stats, stats_path.as_deref(), key.code) {
+      } else if handle_key(
+        &mut screen,
+        &mut stats,
+        &mut settings,
+        stats_path.as_deref(),
+        settings_path.as_deref(),
+        key.code,
+      ) {
         break;
       }
     }
@@ -96,7 +115,14 @@ pub fn run(initial_level: Option<Level>) -> std::io::Result<()> {
   Ok(())
 }
 
-fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, confirm_quit: bool) {
+fn draw(
+  frame: &mut Frame,
+  screen: &Screen,
+  stats: &PlayerStats,
+  settings: &Settings,
+  tick: u64,
+  confirm_quit: bool,
+) {
   let area = frame.area();
   match screen {
     Screen::Splash { selected } => {
@@ -132,7 +158,7 @@ fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, conf
         Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length((MODES.len() + 2) as u16),
+        Constraint::Length((MODES.len() + 3) as u16),
         Constraint::Fill(1),
       ])
       .split(area);
@@ -145,7 +171,7 @@ fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, conf
       frame.render_widget(Paragraph::new(title_lines), title_columns[1]);
       frame.render_widget(
         Paragraph::new(Span::styled(
-          "═══  D I F F I C U L T Y  ═══",
+          t!("cli.difficulty_header").to_string(),
           Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ))
         .alignment(Alignment::Center),
@@ -165,13 +191,19 @@ fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, conf
           } else {
             Style::default()
           };
-          ListItem::new(mode.name).style(style)
+          ListItem::new(mode.level.label()).style(style)
         })
         .collect::<Vec<_>>();
-      items.push(ListItem::new("Custom").style(Style::default().fg(Color::Cyan)));
       items.push(
-        ListItem::new(format!("Stats ({})", stats.current_streak))
+        ListItem::new(t!("level.custom").to_string()).style(Style::default().fg(Color::Cyan)),
+      );
+      items.push(
+        ListItem::new(t!("cli.stats_item", count = stats.current_streak).to_string())
           .style(Style::default().fg(Color::Green)),
+      );
+      items.push(
+        ListItem::new(t!("cli.settings_item", language = language_label(settings)).to_string())
+          .style(Style::default().fg(Color::Blue)),
       );
       let mut state = ListState::default().with_selected(Some(*selected));
       frame.render_stateful_widget(
@@ -192,73 +224,101 @@ fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, conf
         Some(m) => m.to_string(),
         None => "∞".to_string(),
       };
+      let guesses = format!("{:?}", state.guesses);
       let text = format!(
-        "{message}\n\nRange: {}-{}\nAttempts: {} / {limit}\nGuessed: {:?}\n\nYour guess: {input}_",
-        state.min, state.max, state.attempts, state.guesses
+        "{message}\n\n{}\n{}\n{}\n\n{}",
+        t!("cli.range", min = state.min, max = state.max),
+        t!("cli.attempts", attempts = state.attempts, limit = limit),
+        t!("cli.guessed", guesses = guesses),
+        t!("cli.your_guess", input = input),
       );
       frame.render_widget(
         Paragraph::new(text).block(
           Block::default()
-            .title("Guessing Game (Esc to quit)")
+            .title(t!("cli.playing_title").to_string())
             .borders(Borders::ALL),
         ),
         area,
       );
     }
     Screen::Won { attempts } => {
+      let text = format!(
+        "{}\n\n{}",
+        t!("cli.won_detail", attempts = attempts),
+        t!("cli.play_again_yn"),
+      );
       frame.render_widget(
-        Paragraph::new(format!(
-          "You WIN in {attempts} attempts!\n\nPlay again? (y / n)"
-        ))
-        .block(Block::default().title("Victory!").borders(Borders::ALL)),
+        Paragraph::new(text).block(
+          Block::default()
+            .title(t!("cli.victory").to_string())
+            .borders(Borders::ALL),
+        ),
         area,
       );
     }
     Screen::Lost {
       secret, attempts, ..
     } => {
+      let text = format!(
+        "{}\n\n{}",
+        t!("cli.lost_detail", secret = secret, attempts = attempts),
+        t!("cli.lost_restart"),
+      );
       frame.render_widget(
-        Paragraph::new(format!(
-          "The number was {secret}\nYou used {attempts} tries.\n\nPlay again? (y = restart / n = menu)"
-        ))
-        .block(Block::default().title("OUT OF TRIES").borders(Borders::ALL)),
+        Paragraph::new(text).block(
+          Block::default()
+            .title(t!("cli.lost_title").to_string())
+            .borders(Borders::ALL),
+        ),
         area,
       );
     }
     Screen::Stats => {
       let mut lines = vec![
         Line::from(Span::styled(
-          format!(
-            "Streak: {}  |  Best Streak: {}",
-            stats.current_streak, stats.best_streak
-          ),
+          t!(
+            "cli.stats_streak",
+            current = stats.current_streak,
+            best = stats.best_streak
+          )
+          .to_string(),
           Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
       ];
-      for name in ["Easy", "Medium", "Hard", "Extreme", "Custom"] {
+      let mut entries: Vec<(String, String)> = Level::ALL
+        .iter()
+        .map(|level| (level.stat_key().to_string(), level.label()))
+        .collect();
+      entries.push(("Custom".to_string(), t!("level.custom").to_string()));
+      for (name, label) in &entries {
         let s = stats.by_level.get(name).cloned().unwrap_or_default();
         let best = s
           .best_attempts
           .map(|b| b.to_string())
           .unwrap_or_else(|| "—".to_string());
-        lines.push(Line::from(format!(
-          "{:<8}  {}W / {}P ({}%)  Best: {}",
-          name,
-          s.games_won,
-          s.games_played,
-          s.win_rate_pct(),
-          best
-        )));
+        lines.push(Line::from(
+          t!(
+            "cli.stats_row",
+            name = label.as_str(),
+            won = s.games_won,
+            played = s.games_played,
+            rate = s.win_rate_pct(),
+            best = best.as_str()
+          )
+          .to_string(),
+        ));
       }
       lines.push(Line::from(""));
-      lines.push(Line::from("Esc: back  |  r: reset stats"));
+      lines.push(Line::from(t!("cli.stats_help").to_string()));
       frame.render_widget(
-        Paragraph::new(lines)
-          .alignment(Alignment::Center)
-          .block(Block::default().title("Player Stats").borders(Borders::ALL)),
+        Paragraph::new(lines).alignment(Alignment::Center).block(
+          Block::default()
+            .title(t!("stats.title").to_string())
+            .borders(Borders::ALL),
+        ),
         area,
       );
     }
@@ -270,8 +330,8 @@ fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, conf
     } => {
       let tries_str = max_attempts
         .map(|a| a.to_string())
-        .unwrap_or_else(|| "Unlimited".to_string());
-      let row = |idx: usize, label: &str, val: String| {
+        .unwrap_or_else(|| t!("cli.custom_unlimited").to_string());
+      let row = |idx: usize, label: String, val: String| {
         let style = if *field == idx {
           Style::default()
             .fg(Color::Yellow)
@@ -282,16 +342,55 @@ fn draw(frame: &mut Frame, screen: &Screen, stats: &PlayerStats, tick: u64, conf
         Line::from(Span::styled(format!("{label:<10} {val}"), style))
       };
       let lines = vec![
-        row(0, "Min:", min.to_string()),
-        row(1, "Max:", max.to_string()),
-        row(2, "Tries:", tries_str),
+        row(0, t!("cli.custom_min").to_string(), min.to_string()),
+        row(1, t!("cli.custom_max").to_string(), max.to_string()),
+        row(2, t!("cli.custom_tries").to_string(), tries_str),
         Line::from(""),
-        Line::from("Up/Down: select  Left/Right: adjust  Enter: start  Esc: back"),
+        Line::from(t!("cli.custom_help").to_string()),
       ];
       frame.render_widget(
-        Paragraph::new(lines)
-          .alignment(Alignment::Center)
-          .block(Block::default().title("Custom Mode").borders(Borders::ALL)),
+        Paragraph::new(lines).alignment(Alignment::Center).block(
+          Block::default()
+            .title(t!("cli.custom_title").to_string())
+            .borders(Borders::ALL),
+        ),
+        area,
+      );
+    }
+    Screen::Settings { selected } => {
+      let options = [
+        t!("cli.language_follow").to_string(),
+        t!("cli.language_en").to_string(),
+        t!("cli.language_uk").to_string(),
+      ];
+      let current = match settings.language {
+        None => 0,
+        Some(Lang::En) => 1,
+        Some(Lang::Uk) => 2,
+      };
+      let mut lines = vec![
+        Line::from(t!("cli.settings_current", language = language_label(settings)).to_string()),
+        Line::from(""),
+      ];
+      for (index, label) in options.iter().enumerate() {
+        let style = if index == *selected {
+          Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+        } else {
+          Style::default()
+        };
+        let mark = if index == current { "●" } else { " " };
+        lines.push(Line::from(Span::styled(format!("{mark} {label}"), style)));
+      }
+      lines.push(Line::from(""));
+      lines.push(Line::from(t!("cli.settings_help").to_string()));
+      frame.render_widget(
+        Paragraph::new(lines).alignment(Alignment::Center).block(
+          Block::default()
+            .title(t!("cli.settings_title").to_string())
+            .borders(Borders::ALL),
+        ),
         area,
       );
     }
@@ -312,9 +411,13 @@ fn draw_confirm(frame: &mut Frame, area: Rect) {
   };
   frame.render_widget(Clear, popup);
   frame.render_widget(
-    Paragraph::new("Quit the game?\n\n   Y = quit    N = cancel")
+    Paragraph::new(t!("cli.confirm_body").to_string())
       .alignment(Alignment::Center)
-      .block(Block::default().title("Confirm").borders(Borders::ALL)),
+      .block(
+        Block::default()
+          .title(t!("cli.confirm_title").to_string())
+          .borders(Borders::ALL),
+      ),
     popup,
   );
 }
@@ -322,14 +425,16 @@ fn draw_confirm(frame: &mut Frame, area: Rect) {
 fn handle_key(
   screen: &mut Screen,
   stats: &mut PlayerStats,
+  settings: &mut Settings,
   stats_path: Option<&std::path::Path>,
+  settings_path: Option<&std::path::Path>,
   code: KeyCode,
 ) -> bool {
   let mut next_screen = None;
   match screen {
     Screen::Splash { selected } => match code {
       KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-      KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(MODES.len() + 1),
+      KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(MODES.len() + 2),
       KeyCode::Enter => {
         if *selected < MODES.len() {
           let level = MODES[*selected].level;
@@ -338,7 +443,7 @@ fn handle_key(
             level_key: MODES[*selected].name.to_string(),
             state: GameState::new(level),
             input: String::new(),
-            message: "Guess a number! (Press 'h' for hint)".into(),
+            message: t!("cli.prompt").to_string(),
           });
         } else if *selected == MODES.len() {
           next_screen = Some(Screen::CustomSetup {
@@ -347,8 +452,15 @@ fn handle_key(
             max_attempts: Some(10),
             field: 0,
           });
-        } else {
+        } else if *selected == MODES.len() + 1 {
           next_screen = Some(Screen::Stats);
+        } else {
+          let selected = match settings.language {
+            None => 0,
+            Some(Lang::En) => 1,
+            Some(Lang::Uk) => 2,
+          };
+          next_screen = Some(Screen::Settings { selected });
         }
       }
       _ => {}
@@ -397,7 +509,11 @@ fn handle_key(
           level_key: "Custom".to_string(),
           state,
           input: String::new(),
-          message: format!("Custom {min}–{max}. Guess a number! (Press 'h' for hint)"),
+          message: format!(
+            "{} {}",
+            t!("cli.range", min = min, max = max),
+            t!("cli.prompt")
+          ),
         });
       }
       _ => {}
@@ -417,7 +533,7 @@ fn handle_key(
           if let Some(hint) = state.use_hint() {
             *message = hint.to_string();
           } else {
-            *message = "Hint already used this round!".into();
+            *message = t!("cli.hint_used").to_string();
           }
         }
         KeyCode::Char(ch) if ch.is_ascii_digit() => input.push(ch),
@@ -426,11 +542,13 @@ fn handle_key(
         }
         KeyCode::Enter => {
           match input.trim().parse::<u8>() {
-            Ok(n) if state.guesses.contains(&n) => *message = format!("Already guessed {n}!"),
+            Ok(n) if state.guesses.contains(&n) => {
+              *message = t!("cli.already_guessed", number = n).to_string()
+            }
             Ok(n) => match state.guess(n) {
-              GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
-              GuessResult::TooHigh => *message = "Too high!".into(),
-              GuessResult::TooLow => *message = "Too low!".into(),
+              GuessResult::OutOfRange => *message = t!("cli.out_of_range").to_string(),
+              GuessResult::TooHigh => *message = t!("cli.too_high").to_string(),
+              GuessResult::TooLow => *message = t!("cli.too_low").to_string(),
               GuessResult::Won { attempts } => {
                 stats.record_win(level_key, attempts);
                 if let Some(path) = stats_path {
@@ -450,7 +568,7 @@ fn handle_key(
                 })
               }
             },
-            Err(_) => *message = "Enter a number.".into(),
+            Err(_) => *message = t!("cli.enter_number").to_string(),
           }
           input.clear();
         }
@@ -478,10 +596,28 @@ fn handle_key(
           level_key,
           state: GameState::new(level),
           input: String::new(),
-          message: "Guess a number! (Press 'h' for hint)".into(),
+          message: t!("cli.prompt").to_string(),
         });
       }
       KeyCode::Char('n') => next_screen = Some(Screen::Splash { selected: 0 }),
+      _ => {}
+    },
+    Screen::Settings { selected } => match code {
+      KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+      KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(2),
+      KeyCode::Enter => {
+        let choice = match *selected {
+          0 => None,
+          1 => Some(Lang::En),
+          _ => Some(Lang::Uk),
+        };
+        settings.language = choice;
+        if let Some(path) = settings_path {
+          settings.save(path);
+        }
+        i18n::apply(choice);
+        next_screen = Some(Screen::Splash { selected: 0 });
+      }
       _ => {}
     },
   }
@@ -489,6 +625,14 @@ fn handle_key(
     *screen = next;
   }
   false
+}
+
+fn language_label(settings: &Settings) -> String {
+  match settings.language {
+    None => t!("cli.language_follow").to_string(),
+    Some(Lang::En) => t!("cli.language_en").to_string(),
+    Some(Lang::Uk) => t!("cli.language_uk").to_string(),
+  }
 }
 
 #[cfg(test)]
@@ -506,8 +650,10 @@ mod tests {
   }
 
   fn test_key(screen: &mut Screen, code: KeyCode) -> bool {
+    rust_i18n::set_locale("en");
     let mut stats = PlayerStats::default();
-    handle_key(screen, &mut stats, None, code)
+    let mut settings = Settings::default();
+    handle_key(screen, &mut stats, &mut settings, None, None, code)
   }
 
   #[test]
