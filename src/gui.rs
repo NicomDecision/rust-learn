@@ -15,6 +15,14 @@ const MONO_FONT: &str = if cfg!(target_os = "macos") {
 } else {
   "monospace"
 };
+const TRANSITION_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
+// Matches gpui_component::TITLE_BAR_HEIGHT and render_playing layout metrics
+// so the morphing ring lands directly on the guess ring.
+const TITLE_BAR_HEIGHT: f32 = 34.0;
+const GAME_RING_SIZE: f32 = 206.0;
+const PLAY_TOP_PAD: f32 = 16.0;
+const MODE_PILL_HEIGHT: f32 = 22.0;
+const CONTENT_GAP: f32 = 14.0;
 
 actions!(guess_game, [SwitchWinButton, QuitGame]);
 
@@ -37,8 +45,21 @@ enum Screen {
   Playing { level: Level, state: GameState },
 }
 
+#[derive(Clone, Copy)]
+enum ScreenFade {
+  None,
+  Out,
+  In,
+}
+
+struct Transition {
+  started: std::time::Instant,
+  target: Screen,
+}
+
 pub struct GuessGameApp {
   screen: Screen,
+  transition: Option<Transition>,
   focus_handle: FocusHandle,
   tick: u64,
   win_selected: usize,
@@ -57,6 +78,7 @@ impl GuessGameApp {
 
     Self {
       screen,
+      transition: None,
       focus_handle,
       tick: 0,
       win_selected: 0,
@@ -65,19 +87,59 @@ impl GuessGameApp {
   }
 
   fn start_game(&mut self, level: Level, window: &mut Window, cx: &mut Context<Self>) {
-    self.screen = playing_screen(level);
+    if self.transition.is_some() {
+      self.finish_transition(window, cx);
+      return;
+    }
+    let target = playing_screen(level);
     self.win_selected = 0;
+    // Replaying from the win/loss modal refreshes the play screen in place;
+    // only moving from the menu runs the radar morph.
+    if matches!(self.screen, Screen::Playing { .. }) {
+      self.screen = target;
+      window.focus(&self.focus_handle, cx);
+      cx.notify();
+    } else {
+      self.begin_transition(target, window, cx);
+    }
+  }
+
+  fn begin_transition(&mut self, target: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    if cx.reduce_motion() {
+      self.screen = target;
+    } else {
+      self.transition = Some(Transition {
+        started: std::time::Instant::now(),
+        target,
+      });
+    }
     window.focus(&self.focus_handle, cx);
     cx.notify();
+  }
+
+  fn finish_transition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if let Some(trans) = self.transition.take() {
+      self.screen = trans.target;
+      window.focus(&self.focus_handle, cx);
+      cx.notify();
+    }
   }
 
   fn show_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.screen = Screen::Menu { selected: 0 };
-    window.focus(&self.focus_handle, cx);
-    cx.notify();
+    if self.transition.is_some() {
+      self.finish_transition(window, cx);
+      return;
+    }
+    if matches!(self.screen, Screen::Playing { .. }) {
+      self.begin_transition(Screen::Menu { selected: 0 }, window, cx);
+    }
   }
 
-  fn guess(&mut self, number: u8, cx: &mut Context<Self>) {
+  fn guess(&mut self, number: u8, window: &mut Window, cx: &mut Context<Self>) {
+    if self.transition.is_some() {
+      self.finish_transition(window, cx);
+      return;
+    }
     let Screen::Playing { state, .. } = &mut self.screen else {
       return;
     };
@@ -104,6 +166,11 @@ impl GuessGameApp {
         "enter" => cx.quit(),
         _ => {}
       }
+      return;
+    }
+
+    if self.transition.is_some() {
+      self.finish_transition(window, cx);
       return;
     }
 
@@ -155,38 +222,55 @@ impl GuessGameApp {
             "n" => cx.quit(),
             _ => {}
           }
-        } else if state.max <= 10 {
-          if let Some(n) = key_to_easy_number(key) {
-            self.guess(n, cx);
-          }
+        } else if state.max <= 10
+          && let Some(n) = key_to_easy_number(key)
+        {
+          self.guess(n, window, cx);
         }
       }
     }
   }
 
   fn render_title_bar(&self, palette: GuiPalette, dark: bool, cx: &mut Context<Self>) -> TitleBar {
-    let in_game = matches!(self.screen, Screen::Playing { .. });
+    let diff_fade = match (&self.screen, self.transition.as_ref().map(|t| &t.target)) {
+      (Screen::Menu { .. }, Some(Screen::Playing { .. })) => Some(ScreenFade::In),
+      (Screen::Playing { .. }, Some(Screen::Menu { .. })) => Some(ScreenFade::Out),
+      (Screen::Playing { .. }, _) => Some(ScreenFade::None),
+      _ => None,
+    };
     let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
-    if in_game {
-      actions = actions.child(
-        div()
-          .id("menu-btn")
-          .px(px(10.0))
-          .py(px(3.0))
-          .rounded_full()
-          .border_1()
-          .border_color(rgba(border_strong(palette.accent)))
-          .text_xs()
-          .font_weight(FontWeight::SEMIBOLD)
-          .whitespace_nowrap()
-          .cursor_pointer()
-          .hover(|s| s.bg(rgba(accent_soft(palette.accent))))
-          .child("Difficulty")
-          .on_click(cx.listener(|this, _, window, cx| {
-            this.show_menu(window, cx);
-          })),
-      );
+    if let Some(fade) = diff_fade {
+      let menu_btn = div()
+        .id("menu-btn")
+        .px(px(10.0))
+        .py(px(3.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(border_strong(palette.accent)))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(accent_soft(palette.accent))))
+        .child("Difficulty")
+        .on_click(cx.listener(|this, _, window, cx| {
+          this.show_menu(window, cx);
+        }));
+      let menu_btn = match fade {
+        ScreenFade::None => menu_btn.into_any_element(),
+        ScreenFade::Out => menu_btn
+          .with_animation("title-menu-btn-out", content_out_anim(), |el, d| {
+            el.opacity(1.0 - d)
+          })
+          .into_any_element(),
+        ScreenFade::In => menu_btn
+          .with_animation("title-menu-btn-in", content_in_anim(), |el, d| {
+            el.opacity(d)
+          })
+          .into_any_element(),
+      };
+      actions = actions.child(menu_btn);
     }
 
     actions = actions.child(
@@ -247,11 +331,210 @@ impl GuessGameApp {
       .child(actions)
   }
 
+  fn render_screen(
+    &self,
+    screen: &Screen,
+    palette: GuiPalette,
+    fade: ScreenFade,
+    cx: &mut Context<Self>,
+  ) -> AnyElement {
+    match screen {
+      Screen::Menu { selected } => self.render_menu(palette, *selected, cx, fade),
+      Screen::Playing { level, state } => self.render_playing(palette, *level, state, cx, fade),
+    }
+  }
+
+  fn render_transition(
+    &self,
+    trans: &Transition,
+    w: f32,
+    h: f32,
+    palette: GuiPalette,
+    cx: &mut Context<Self>,
+  ) -> AnyElement {
+    let to_game = matches!(trans.target, Screen::Playing { .. });
+
+    // Radar geometry (mirrors the menu canvas) and the playing screen's ring
+    // slot (mirrors render_playing paddings). Every radar element collapses
+    // onto the ring slot, or expands out of it on the way back.
+    let min_dim = w.min(h);
+    let radar_r = min_dim * 0.46;
+    let ring_r = GAME_RING_SIZE * 0.5;
+    let center_x = w * 0.5;
+    let radar_cy = h * 0.5;
+    let slot_y = PLAY_TOP_PAD + MODE_PILL_HEIGHT + CONTENT_GAP;
+    let ring_cy = slot_y + ring_r;
+    let (from_cy, to_cy) = if to_game {
+      (radar_cy, ring_cy)
+    } else {
+      (ring_cy, radar_cy)
+    };
+
+    const RADAR_ALPHA: u8 = 0x38;
+    const RING_ALPHA: u8 = 0xE6;
+
+    let sweep_angle = (self.tick as f32 * 0.025) % std::f32::consts::TAU;
+    let sweep_color: Hsla = rgba(with_alpha(palette.accent, 0x24)).into();
+
+    let mut radar_layer = div().absolute().top_0().left_0().w_full().h_full();
+
+    // Three concentric rings converge onto one. The outer one thickens and
+    // brightens into the guess ring; the inner two merge and fade into it.
+    for (index, scale) in [1.0_f32, 0.68, 0.35].into_iter().enumerate() {
+      let outer = index == 0;
+      let (from_r, to_r) = if to_game {
+        (radar_r * scale, ring_r)
+      } else {
+        (ring_r, radar_r * scale)
+      };
+      let (from_alpha, to_alpha) = match (outer, to_game) {
+        (true, true) => (RADAR_ALPHA, RING_ALPHA),
+        (true, false) => (RING_ALPHA, RADAR_ALPHA),
+        (false, true) => (RADAR_ALPHA, 0),
+        (false, false) => (0, RADAR_ALPHA),
+      };
+      let (from_bw, to_bw) = match (outer, to_game) {
+        (true, true) => (1.0, 3.0),
+        (true, false) => (3.0, 1.0),
+        _ => (1.0, 1.0),
+      };
+      let id = ["trans-ring-0", "trans-ring-1", "trans-ring-2"][index];
+
+      radar_layer = radar_layer.child(
+        div()
+          .absolute()
+          .left(px(center_x - from_r))
+          .top(px(from_cy - from_r))
+          .w(px(from_r * 2.0))
+          .h(px(from_r * 2.0))
+          .rounded_full()
+          .border(px(from_bw))
+          .border_color(rgba(with_alpha(palette.accent, from_alpha)))
+          .with_animation(id, full_anim(), move |el, d| {
+            let r = from_r + (to_r - from_r) * d;
+            let alpha = from_alpha as f32 + (to_alpha as f32 - from_alpha as f32) * d;
+            let bw = from_bw + (to_bw - from_bw) * d;
+            el.left(px(center_x - r))
+              .top(px(from_cy + (to_cy - from_cy) * d - r))
+              .w(px(r * 2.0))
+              .h(px(r * 2.0))
+              .border(px(bw))
+              .border_color(rgba(with_alpha(palette.accent, alpha as u8)))
+          }),
+      );
+    }
+
+    let (len_from, len_to) = if to_game { (1.0, 0.0) } else { (0.0, 1.0) };
+    let (cross_from, cross_to) = if to_game {
+      (RADAR_ALPHA, 0)
+    } else {
+      (0, RADAR_ALPHA)
+    };
+    let cross_color = rgba(with_alpha(palette.accent, cross_from));
+
+    let h_line = div()
+      .absolute()
+      .left(px(center_x - w * len_from * 0.5))
+      .top(px(from_cy - 0.5))
+      .w(px(w * len_from))
+      .h(px(1.0))
+      .bg(cross_color)
+      .with_animation("trans-cross-h", full_anim(), move |el, d| {
+        let len = len_from + (len_to - len_from) * d;
+        let alpha = cross_from as f32 + (cross_to as f32 - cross_from as f32) * d;
+        el.left(px(center_x - w * len * 0.5))
+          .top(px(from_cy + (to_cy - from_cy) * d - 0.5))
+          .w(px(w * len))
+          .bg(rgba(with_alpha(palette.accent, alpha as u8)))
+      });
+
+    let v_line = div()
+      .absolute()
+      .left(px(center_x - 0.5))
+      .top(px(from_cy - h * len_from * 0.5))
+      .w(px(1.0))
+      .h(px(h * len_from))
+      .bg(cross_color)
+      .with_animation("trans-cross-v", full_anim(), move |el, d| {
+        let len = len_from + (len_to - len_from) * d;
+        let alpha = cross_from as f32 + (cross_to as f32 - cross_from as f32) * d;
+        el.left(px(center_x - 0.5))
+          .top(px(from_cy + (to_cy - from_cy) * d - h * len * 0.5))
+          .h(px(h * len))
+          .bg(rgba(with_alpha(palette.accent, alpha as u8)))
+      });
+
+    let (side_from, side_to) = if to_game {
+      (radar_r * 2.0, GAME_RING_SIZE)
+    } else {
+      (GAME_RING_SIZE, radar_r * 2.0)
+    };
+    let sweep = canvas(
+      |_, _, _| {},
+      move |bounds, _, window, _| {
+        let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+        let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+        let r = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5;
+        if r <= 0.0 {
+          return;
+        }
+        paint_radar_sweep(window, cx, cy, r, sweep_angle, sweep_color);
+      },
+    )
+    .absolute()
+    .left(px(center_x - side_from * 0.5))
+    .top(px(from_cy - side_from * 0.5))
+    .w(px(side_from))
+    .h(px(side_from))
+    .with_animation("trans-sweep", full_anim(), move |el, d| {
+      let side = side_from + (side_to - side_from) * d;
+      let cy = from_cy + (to_cy - from_cy) * d;
+      let opacity = if to_game {
+        (1.0 - (d - 0.6) / 0.4).clamp(0.0, 1.0)
+      } else {
+        (d / 0.4).clamp(0.0, 1.0)
+      };
+      el.left(px(center_x - side * 0.5))
+        .top(px(cy - side * 0.5))
+        .w(px(side))
+        .h(px(side))
+        .opacity(opacity)
+    });
+
+    radar_layer = radar_layer.child(h_line).child(v_line).child(sweep);
+
+    let source = self.render_screen(&self.screen, palette, ScreenFade::Out, cx);
+    let destination = self.render_screen(&trans.target, palette, ScreenFade::In, cx);
+
+    div()
+      .relative()
+      .flex_1()
+      .w_full()
+      .overflow_hidden()
+      .flex()
+      .flex_col()
+      .child(radar_layer)
+      .child(source)
+      .child(
+        div()
+          .absolute()
+          .top_0()
+          .right_0()
+          .bottom_0()
+          .left_0()
+          .flex()
+          .flex_col()
+          .child(destination),
+      )
+      .into_any_element()
+  }
+
   fn render_menu(
     &self,
     palette: GuiPalette,
     selected: usize,
     cx: &mut Context<Self>,
+    fade: ScreenFade,
   ) -> AnyElement {
     let sweep_angle = (self.tick as f32 * 0.025) % std::f32::consts::TAU;
     let stroke_color: Hsla = rgba(with_alpha(palette.accent, 0x38)).into();
@@ -280,23 +563,17 @@ impl GuessGameApp {
           window.paint_path(path, stroke_color);
         }
 
-        let mut sweep = PathBuilder::fill();
-        sweep.move_to(point(px(cx), px(cy)));
-        let steps = 18;
-        for i in 0..=steps {
-          let a = sweep_angle + (i as f32 / steps as f32) * 0.65;
-          sweep.line_to(point(px(cx + max_r * a.cos()), px(cy + max_r * a.sin())));
-        }
-        sweep.close();
-        if let Ok(path) = sweep.build() {
-          window.paint_path(path, sweep_color);
-        }
+        paint_radar_sweep(window, cx, cy, max_r, sweep_angle, sweep_color);
       },
     )
     .size_full()
     .absolute()
     .top_0()
     .left_0();
+
+    // While morphing, the transition overlay owns the radar, so the steady
+    // canvas is skipped to avoid drawing it twice.
+    let radar = matches!(fade, ScreenFade::None).then(|| radar_bg.into_any_element());
 
     let mut cards = div().w_full().flex().flex_col().gap(px(11.0));
     for (index, mode) in MODES.iter().enumerate() {
@@ -416,18 +693,29 @@ impl GuessGameApp {
       )
       .child(cards);
 
+    let content = match fade {
+      ScreenFade::None => content.into_any_element(),
+      ScreenFade::Out => content
+        .with_animation("menu-content-out", content_out_anim(), |el, d| {
+          el.opacity(1.0 - d)
+        })
+        .into_any_element(),
+      ScreenFade::In => content
+        .with_animation("menu-content-in", content_in_anim(), |el, d| el.opacity(d))
+        .into_any_element(),
+    };
+
     div()
       .relative()
       .flex_1()
       .w_full()
       .overflow_hidden()
-      .bg(rgb(palette.background))
       .flex()
       .items_center()
       .justify_center()
       .px(px(20.0))
       .py(px(24.0))
-      .child(radar_bg)
+      .children(radar)
       .child(content)
       .into_any_element()
   }
@@ -438,6 +726,7 @@ impl GuessGameApp {
     level: Level,
     state: &GameState,
     cx: &mut Context<Self>,
+    fade: ScreenFade,
   ) -> AnyElement {
     let proximity = state.proximity();
     let prox_color = palette.proximity_color(proximity);
@@ -448,7 +737,9 @@ impl GuessGameApp {
     let mode_pill = div().w_full().flex().justify_center().child(
       div()
         .px(px(12.0))
-        .py(px(3.0))
+        .h(px(MODE_PILL_HEIGHT))
+        .flex()
+        .items_center()
         .rounded_full()
         .bg(rgba(accent_soft(palette.accent)))
         .border_1()
@@ -505,8 +796,8 @@ impl GuessGameApp {
       );
 
     let pulse_ring = div()
-      .w(px(206.0))
-      .h(px(206.0))
+      .w(px(GAME_RING_SIZE))
+      .h(px(GAME_RING_SIZE))
       .rounded_full()
       .border_3()
       .border_color(rgb(prox_color))
@@ -601,34 +892,29 @@ impl GuessGameApp {
     let numberline_card = self.render_numberline(palette, state);
     let candidates_panel = self.render_candidates_panel(palette, state, cx);
 
-    let mut page = div()
-      .relative()
-      .flex_1()
-      .w_full()
-      .bg(rgb(palette.background))
-      .child(
-        div()
-          .id("playing-scroll")
-          .size_full()
-          .overflow_y_scroll()
-          .flex()
-          .flex_col()
-          .items_center()
-          .px(px(20.0))
-          .py(px(16.0))
-          .child(
-            div()
-              .w_full()
-              .max_w(px(660.0))
-              .flex()
-              .flex_col()
-              .gap(px(14.0))
-              .child(mode_pill)
-              .child(proximity_zone)
-              .child(numberline_card)
-              .child(candidates_panel),
-          ),
-      );
+    let mut page = div().relative().flex_1().w_full().child(
+      div()
+        .id("playing-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .items_center()
+        .px(px(20.0))
+        .py(px(PLAY_TOP_PAD))
+        .child(
+          div()
+            .w_full()
+            .max_w(px(660.0))
+            .flex()
+            .flex_col()
+            .gap(px(CONTENT_GAP))
+            .child(mode_pill)
+            .child(proximity_zone)
+            .child(numberline_card)
+            .child(candidates_panel),
+        ),
+    );
 
     if state.won() {
       page = page.child(self.render_win_modal(palette, level, state, cx));
@@ -637,7 +923,15 @@ impl GuessGameApp {
       page = page.child(self.render_loss_modal(palette, level, state, cx));
     }
 
-    page.into_any_element()
+    match fade {
+      ScreenFade::None => page.into_any_element(),
+      ScreenFade::Out => page
+        .with_animation("play-out", content_out_anim(), |el, d| el.opacity(1.0 - d))
+        .into_any_element(),
+      ScreenFade::In => page
+        .with_animation("play-in", content_in_anim(), |el, d| el.opacity(d))
+        .into_any_element(),
+    }
   }
 
   fn render_numberline(&self, palette: GuiPalette, state: &GameState) -> AnyElement {
@@ -748,7 +1042,7 @@ impl GuessGameApp {
             .rounded_full()
             .border_1()
             .border_color(if is_win {
-              rgb(palette.win).into()
+              rgb(palette.win)
             } else {
               rgba(border_strong(palette.accent))
             })
@@ -851,7 +1145,7 @@ impl GuessGameApp {
         .rounded(px(12.0))
         .border_1()
         .border_color(if is_winner {
-          rgb(palette.win).into()
+          rgb(palette.win)
         } else if is_revealed {
           rgb(palette.hot)
         } else {
@@ -862,7 +1156,7 @@ impl GuessGameApp {
         } else if is_revealed {
           rgba(with_alpha(palette.hot, 0x2E))
         } else {
-          rgb(palette.surface).into()
+          rgb(palette.surface)
         })
         .flex()
         .items_center()
@@ -893,7 +1187,7 @@ impl GuessGameApp {
           .active(|s| s.bg(rgba(accent_soft(palette.accent))))
           .on_click(cx.listener(move |this, _, window, cx| {
             window.focus(&this.focus_handle, cx);
-            this.guess(number, cx);
+            this.guess(number, window, cx);
           }))
       };
       grid = grid.child(btn);
@@ -1104,7 +1398,7 @@ impl GuessGameApp {
                   .rounded(px(12.0))
                   .border_2()
                   .border_color(if self.win_selected == 1 {
-                    rgb(palette.accent).into()
+                    rgb(palette.accent)
                   } else {
                     rgba(border_strong(palette.accent))
                   })
@@ -1366,10 +1660,13 @@ impl Focusable for GuessGameApp {
 
 impl Render for GuessGameApp {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let animate = match &self.screen {
-      Screen::Menu { .. } => true,
-      Screen::Playing { state, .. } => state.won() || state.lost(),
-    };
+    let radar_visible = matches!(self.screen, Screen::Menu { .. })
+      || self
+        .transition
+        .as_ref()
+        .is_some_and(|t| matches!(t.target, Screen::Menu { .. }));
+    let animate = radar_visible
+      || matches!(&self.screen, Screen::Playing { state, .. } if state.won() || state.lost());
     if animate && !cx.reduce_motion() {
       cx.on_next_frame(window, |this, _, cx| {
         this.tick = this.tick.wrapping_add(1);
@@ -1380,13 +1677,35 @@ impl Render for GuessGameApp {
     let dark = Theme::global(cx).is_dark();
     let palette = GuiPalette::new(dark);
 
-    let body = match &self.screen {
-      Screen::Menu { selected } => self.render_menu(palette, *selected, cx),
-      Screen::Playing { level, state } => self.render_playing(palette, *level, state, cx),
+    let viewport = window.viewport_size();
+    let body = match &self.transition {
+      Some(trans) => self.render_transition(
+        trans,
+        f32::from(viewport.width),
+        (f32::from(viewport.height) - TITLE_BAR_HEIGHT).max(0.0),
+        palette,
+        cx,
+      ),
+      None => self.render_screen(&self.screen, palette, ScreenFade::None, cx),
     };
 
-    let win_modal =
-      !self.confirm_quit && matches!(&self.screen, Screen::Playing { state, .. } if state.won());
+    if self.transition.is_some() && !cx.reduce_motion() {
+      // Watchdog only: the visuals run on GPUI's own animations.
+      cx.on_next_frame(window, |this, window, cx| {
+        let done = this
+          .transition
+          .as_ref()
+          .is_none_or(|t| t.started.elapsed() >= TRANSITION_DURATION);
+        if done {
+          this.finish_transition(window, cx);
+        }
+        cx.notify();
+      });
+    }
+
+    let win_modal = !self.confirm_quit
+      && self.transition.is_none()
+      && matches!(&self.screen, Screen::Playing { state, .. } if state.won());
     let mut root = div()
       .relative()
       .key_context(if win_modal {
@@ -1442,6 +1761,50 @@ fn key_to_easy_number(key: &str) -> Option<u8> {
   }
 }
 
+fn full_anim() -> Animation {
+  Animation::new(TRANSITION_DURATION).with_easing(ease_in_out)
+}
+
+// Content leaves during the first 60% of the morph, enters during the last 40%.
+fn content_out_anim() -> Animation {
+  Animation::new(TRANSITION_DURATION).with_easing(content_out_progress)
+}
+
+fn content_in_anim() -> Animation {
+  Animation::new(TRANSITION_DURATION).with_easing(content_in_progress)
+}
+
+fn content_out_progress(d: f32) -> f32 {
+  ease_in_out((d / 0.6).min(1.0))
+}
+
+fn content_in_progress(d: f32) -> f32 {
+  ease_in_out(((d - 0.6) / 0.4).max(0.0))
+}
+
+fn ease_in_out(d: f32) -> f32 {
+  if d < 0.5 {
+    2.0 * d * d
+  } else {
+    let x = -2.0 * d + 2.0;
+    1.0 - x * x * 0.5
+  }
+}
+
+fn paint_radar_sweep(window: &mut Window, cx: f32, cy: f32, r: f32, sweep_angle: f32, color: Hsla) {
+  let mut sweep = PathBuilder::fill();
+  sweep.move_to(point(px(cx), px(cy)));
+  let steps = 18;
+  for i in 0..=steps {
+    let a = sweep_angle + (i as f32 / steps as f32) * 0.65;
+    sweep.line_to(point(px(cx + r * a.cos()), px(cy + r * a.sin())));
+  }
+  sweep.close();
+  if let Ok(path) = sweep.build() {
+    window.paint_path(path, color);
+  }
+}
+
 fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32, color: Hsla) {
   let mut builder = PathBuilder::stroke(px(width));
   let steps = 48;
@@ -1461,10 +1824,27 @@ fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32
 
 #[cfg(test)]
 mod tests {
-  use super::{SwitchWinButton, key_bindings};
+  use super::{
+    SwitchWinButton, content_in_progress, content_out_progress, ease_in_out, key_bindings,
+  };
   use gpui_kit::{Action, KeyBinding, KeyContext, Keymap, Keystroke, actions};
 
   actions!(gui_tests, [DefaultTab]);
+
+  #[test]
+  fn transition_easing_matches_sixty_forty_split() {
+    assert_eq!(ease_in_out(0.0), 0.0);
+    assert_eq!(ease_in_out(0.5), 0.5);
+    assert_eq!(ease_in_out(1.0), 1.0);
+
+    assert_eq!(content_out_progress(0.0), 0.0);
+    assert_eq!(content_out_progress(0.6), 1.0);
+    assert_eq!(content_out_progress(0.9), 1.0);
+
+    assert_eq!(content_in_progress(0.0), 0.0);
+    assert_eq!(content_in_progress(0.6), 0.0);
+    assert_eq!(content_in_progress(1.0), 1.0);
+  }
 
   #[test]
   fn win_tab_binding_overrides_root_navigation_only_in_modal() {
