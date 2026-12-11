@@ -1,5 +1,6 @@
 use rand::RngExt;
 use rand::seq::SliceRandom;
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,8 @@ pub enum Level {
 }
 
 impl Level {
+  pub const ALL: [Level; 4] = [Level::Easy, Level::Medium, Level::Hard, Level::Extreme];
+
   pub fn min(self) -> u8 {
     1
   }
@@ -36,21 +39,40 @@ impl Level {
     }
   }
 
-  pub fn difficulty_meta(self) -> &'static str {
+  // Canonical English key used for persisted stats. Never localize this.
+  pub fn stat_key(self) -> &'static str {
     match self {
-      Level::Easy => "1 – 10 · Unlimited",
-      Level::Medium => "1 – 50 · 10 tries",
-      Level::Hard => "1 – 100 · 10 tries",
-      Level::Extreme => "1 – 250 · 5 tries",
+      Level::Easy => "Easy",
+      Level::Medium => "Medium",
+      Level::Hard => "Hard",
+      Level::Extreme => "Extreme",
     }
   }
 
-  pub fn pill_label(self) -> &'static str {
+  pub fn label(self) -> String {
     match self {
-      Level::Easy => "EASY · 1–10",
-      Level::Medium => "MEDIUM · 1–50",
-      Level::Hard => "HARD · 1–100",
-      Level::Extreme => "EXTREME · 1–250",
+      Level::Easy => t!("level.easy").to_string(),
+      Level::Medium => t!("level.medium").to_string(),
+      Level::Hard => t!("level.hard").to_string(),
+      Level::Extreme => t!("level.extreme").to_string(),
+    }
+  }
+
+  pub fn difficulty_meta(self) -> String {
+    match self {
+      Level::Easy => t!("level.easy_meta").to_string(),
+      Level::Medium => t!("level.medium_meta").to_string(),
+      Level::Hard => t!("level.hard_meta").to_string(),
+      Level::Extreme => t!("level.extreme_meta").to_string(),
+    }
+  }
+
+  pub fn pill_label(self) -> String {
+    match self {
+      Level::Easy => t!("level.easy_pill").to_string(),
+      Level::Medium => t!("level.medium_pill").to_string(),
+      Level::Hard => t!("level.hard_pill").to_string(),
+      Level::Extreme => t!("level.extreme_pill").to_string(),
     }
   }
 }
@@ -98,13 +120,13 @@ pub enum Proximity {
 }
 
 impl Proximity {
-  pub fn label(self) -> &'static str {
+  pub fn label(self) -> String {
     match self {
-      Proximity::Ready => "READY",
-      Proximity::Cold => "COLD ECHO",
-      Proximity::Warm => "WARM SIGNAL",
-      Proximity::Hot => "CRITICAL HOT",
-      Proximity::Win => "LOCKED",
+      Proximity::Ready => t!("proximity.ready").to_string(),
+      Proximity::Cold => t!("proximity.cold").to_string(),
+      Proximity::Warm => t!("proximity.warm").to_string(),
+      Proximity::Hot => t!("proximity.hot").to_string(),
+      Proximity::Win => t!("proximity.win").to_string(),
     }
   }
 }
@@ -116,6 +138,7 @@ pub enum GuessDirection {
   Win,
 }
 
+#[derive(Clone)]
 pub struct GameState {
   pub secret: u8,
   pub min: u8,
@@ -163,11 +186,11 @@ impl GameState {
     }
     self.hint_used = true;
     let parity = if self.secret.is_multiple_of(2) {
-      "EVEN"
+      t!("hint.even").to_string()
     } else {
-      "ODD"
+      t!("hint.odd").to_string()
     };
-    self.hint_text = Some(format!("HINT: Secret is {parity}"));
+    self.hint_text = Some(t!("hint.text", parity = parity).to_string());
     self.hint_text.as_deref()
   }
 
@@ -647,8 +670,8 @@ mod tests {
     let mut state = GameState::new(Level::Easy);
     state.secret = 4;
     assert!(!state.hint_used);
-    let hint = state.use_hint();
-    assert_eq!(hint, Some("HINT: Secret is EVEN"));
+    let hint = state.use_hint().unwrap().to_string();
+    assert!(hint.contains("EVEN") || hint.contains("парне"));
     assert!(state.hint_used);
     assert_eq!(state.attempts, 0);
     assert_eq!(state.use_hint(), None);
