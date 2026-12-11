@@ -17,7 +17,9 @@ runs:
         workspaces: mobile-rust -> target
     - name: Install XcodeGen
       shell: bash
-      run: brew install xcodegen
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: 1
+      run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
     - name: Generate Xcode project
       shell: bash
       working-directory: ios

@@ -16,7 +16,7 @@ jobs:
 
   prepare-release:
     needs: test
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
@@ -150,7 +150,7 @@ jobs:
 
   publish-release:
     needs: [prepare-release, build-linux, build-macos, build-ios, build-ios-simulator, build-android]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

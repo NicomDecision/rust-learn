@@ -17,15 +17,13 @@ runs:
         workspaces: mobile-rust -> target
     - name: Install XcodeGen
       shell: bash
-      run: brew install xcodegen
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: 1
+      run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
     - name: Generate Xcode project
       shell: bash
       working-directory: ios
       run: xcodegen generate --spec project.yml
-    - name: Build Rust static library
-      shell: bash
-      working-directory: mobile-rust
-      run: cargo build --lib --target aarch64-apple-ios --release --features os-logging
     - name: Build unsigned iOS app
       id: package
       shell: bash
