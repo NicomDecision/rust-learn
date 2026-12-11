@@ -2,11 +2,17 @@ use crate::game::{
   GameState, GuessDirection, GuessResult, Level, MODES, PlayerStats, Proximity, default_stats_path,
 };
 use crate::gui_theme::{GuiPalette, accent_soft, border_strong, border_subtle, with_alpha};
+use crate::i18n::{self, Lang};
+use crate::settings::{Settings, ThemePref, default_settings_path};
 use gpui::{
-  AnimationExt, BorderStyle, Bounds, Context, Edges, FontWeight, Hsla, PathBuilder, Render,
+  AnimationExt, BorderStyle, Bounds, Context, Edges, FontWeight, Hsla, PathBuilder, Pixels, Render,
   Window, canvas, div, fill, point, prelude::*, px, quad, rgb, rgba, size,
 };
 use gpui_kit::component::theme::{Theme, ThemeMode};
+use rust_i18n::t;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
 
 const MONO_FONT: &str = "DejaVu Sans Mono";
 // Android reports its real safe-area insets shortly after the window opens.
@@ -17,6 +23,8 @@ const ANDROID_INSET_GRACE: std::time::Duration = std::time::Duration::from_secs(
 // height stays put while playing.
 const RECENT_GUESS_LIMIT: usize = 6;
 const TRANSITION_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
+const FLIGHT_DURATION: std::time::Duration = std::time::Duration::from_millis(280);
+const FANFARE_DURATION: std::time::Duration = std::time::Duration::from_millis(1200);
 // Playing-screen layout metrics (kept in sync with render_playing/pill_button)
 // so the morphing ring lands exactly on the real guess ring.
 const GAME_RING_SIZE: f32 = 206.0;
@@ -25,6 +33,7 @@ const PILL_HEIGHT: f32 = 28.0;
 const MODE_PILL_HEIGHT: f32 = 22.0;
 const CONTENT_GAP: f32 = 12.0;
 
+#[derive(Clone)]
 enum Screen {
   Difficulty,
   Playing {
@@ -39,6 +48,7 @@ enum Screen {
     max: u8,
     max_attempts: Option<usize>,
   },
+  Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -53,11 +63,26 @@ struct Transition {
   target: Screen,
 }
 
+struct GuessFlight {
+  number: u8,
+  from: Bounds<Pixels>,
+  to: Option<Bounds<Pixels>>,
+  started: Option<Instant>,
+}
+
 pub struct MobileGuessGame {
   screen: Screen,
   transition: Option<Transition>,
   tick: u64,
-  theme_override: bool,
+  settings: Settings,
+  settings_path: Option<std::path::PathBuf>,
+  settings_return: Option<Screen>,
+  flight: Option<GuessFlight>,
+  win_started: Option<Instant>,
+  candidate_numbers: Rc<RefCell<Vec<u8>>>,
+  candidate_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+  chip_numbers: Rc<RefCell<Vec<Option<u8>>>>,
+  chip_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
   stats: PlayerStats,
   stats_path: Option<std::path::PathBuf>,
   #[cfg(target_os = "android")]
@@ -85,12 +110,35 @@ impl MobileGuessGame {
       .as_deref()
       .map(PlayerStats::load)
       .unwrap_or_default();
+    let settings_path = default_settings_path();
+    // Ignore real settings.json in tests.
+    #[cfg(test)]
+    let settings = Settings::default();
+    #[cfg(not(test))]
+    let settings = settings_path
+      .as_deref()
+      .map(Settings::load)
+      .unwrap_or_default();
+    i18n::apply(settings.language);
+    match settings.theme {
+      Some(ThemePref::Light) => Theme::change(ThemeMode::Light, None, cx),
+      Some(ThemePref::Dark) => Theme::change(ThemeMode::Dark, None, cx),
+      None => {}
+    }
 
     let this = Self {
       screen: Screen::Difficulty,
       transition: None,
       tick: 0,
-      theme_override: false,
+      settings,
+      settings_path,
+      settings_return: None,
+      flight: None,
+      win_started: None,
+      candidate_numbers: Rc::new(RefCell::new(Vec::new())),
+      candidate_bounds: Rc::new(RefCell::new(Vec::new())),
+      chip_numbers: Rc::new(RefCell::new(Vec::new())),
+      chip_bounds: Rc::new(RefCell::new(Vec::new())),
       stats,
       stats_path,
       #[cfg(target_os = "android")]
@@ -112,7 +160,7 @@ impl MobileGuessGame {
     .detach();
     #[cfg(not(target_os = "ios"))]
     cx.observe_window_appearance(window, |this, window, cx| {
-      if !this.theme_override {
+      if this.settings.theme.is_none() {
         Theme::sync_system_appearance(Some(window), cx);
         cx.notify();
       }
@@ -123,7 +171,7 @@ impl MobileGuessGame {
 
   #[cfg(any(target_os = "ios", feature = "test-support"))]
   fn sync_ios_appearance(&self, dark: bool, cx: &mut Context<Self>) {
-    if !self.theme_override {
+    if self.settings.theme.is_none() {
       Theme::change(
         if dark {
           ThemeMode::Dark
@@ -140,10 +188,10 @@ impl MobileGuessGame {
   fn start_game(&mut self, level: Level, cx: &mut Context<Self>) {
     let state = GameState::new(level);
     let message = match level {
-      Level::Easy => "Pick one of the 10 numbers below.".to_string(),
-      Level::Medium => "One of these 10 random numbers in 1–50 is the target.".to_string(),
-      Level::Hard => "One of these 20 random numbers in 1–100 is the target.".to_string(),
-      Level::Extreme => "One of these 20 random numbers in 1–250 is the target.".to_string(),
+      Level::Easy => t!("play.start_easy").to_string(),
+      Level::Medium => t!("play.start_medium").to_string(),
+      Level::Hard => t!("play.start_hard").to_string(),
+      Level::Extreme => t!("play.start_extreme").to_string(),
     };
     let level_key = MODES
       .iter()
@@ -214,16 +262,17 @@ impl MobileGuessGame {
         return;
       }
       match state.guess(number) {
-        GuessResult::OutOfRange => *message = "Enter a number in range!".into(),
+        GuessResult::OutOfRange => *message = t!("play.out_of_range").to_string(),
         GuessResult::Won { attempts } => {
-          *message = format!("Target locked! Frequency {number} confirmed.");
+          *message = t!("play.won_msg", number = number).to_string();
           self.stats.record_win(level_key, attempts);
           if let Some(path) = &self.stats_path {
             self.stats.save(path);
           }
+          self.win_started = Some(Instant::now());
         }
         GuessResult::Lost { .. } => {
-          *message = format!("Out of tries — the number was {}.", state.secret);
+          *message = t!("loss.detail", secret = state.secret).to_string();
           self.stats.record_loss(level_key);
           if let Some(path) = &self.stats_path {
             self.stats.save(path);
@@ -231,51 +280,110 @@ impl MobileGuessGame {
         }
         GuessResult::TooLow | GuessResult::TooHigh => {
           let dir = if number < state.secret {
-            "TOO LOW ▲"
+            t!("play.dir_low").to_string()
           } else {
-            "TOO HIGH ▼"
+            t!("play.dir_high").to_string()
           };
           let suffix = match state.proximity() {
-            Proximity::Hot => "Scorching close!",
-            Proximity::Warm => "Warm echo detected.",
-            _ => "Distant signal.",
+            Proximity::Hot => t!("play.hot_suffix").to_string(),
+            Proximity::Warm => t!("play.warm_suffix").to_string(),
+            _ => t!("play.cold_suffix").to_string(),
           };
-          *message = format!("{number} is {dir} — {suffix}");
+          *message = t!(
+            "play.feedback",
+            number = number,
+            dir = dir.as_str(),
+            suffix = suffix.as_str()
+          )
+          .to_string();
         }
       }
     }
     cx.notify();
   }
 
-  fn difficulty_button(
-    palette: GuiPalette,
-    cx: &mut Context<Self>,
-  ) -> gpui::Stateful<gpui::Div> {
-    pill_button("menu-btn", "Difficulty", palette)
+  fn difficulty_button(palette: GuiPalette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pill_button("menu-btn", t!("nav.difficulty").to_string(), palette)
       .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx)))
   }
 
-  fn theme_toggle(palette: GuiPalette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-    let dark = Theme::global(cx).is_dark();
-    pill_button(
-      "theme-toggle",
-      if dark {
-        "☀ Arctic Sonar"
-      } else {
-        "☾ Deep Abyss"
-      },
-      palette,
-    )
-    .on_click(cx.listener(|this, _, _, cx| {
-      let mode = if Theme::global(cx).is_dark() {
-        ThemeMode::Light
-      } else {
-        ThemeMode::Dark
-      };
-      this.theme_override = true;
-      Theme::change(mode, None, cx);
-      cx.notify();
-    }))
+  fn settings_button(palette: GuiPalette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    div()
+      .id("settings-btn")
+      .px(px(6.0))
+      .text_size(px(34.0))
+      .line_height(px(36.0))
+      .text_color(rgb(palette.foreground))
+      .cursor_pointer()
+      .active(|s| s.text_color(rgb(palette.accent)))
+      .child("⚙")
+      .on_click(cx.listener(|this, _, _, cx| {
+        this.open_settings(cx);
+      }))
+  }
+
+  fn open_settings(&mut self, cx: &mut Context<Self>) {
+    if self.transition.is_some() {
+      self.finish_transition(cx);
+    }
+    if !matches!(self.screen, Screen::Settings) {
+      self.settings_return = Some(self.screen.clone());
+    }
+    self.begin_transition(Screen::Settings, cx);
+  }
+
+  fn close_settings(&mut self, cx: &mut Context<Self>) {
+    let target = self.settings_return.take().unwrap_or(Screen::Difficulty);
+    self.begin_transition(target, cx);
+  }
+
+  fn persist_settings(&self) {
+    if let Some(path) = &self.settings_path {
+      self.settings.save(path);
+    }
+  }
+
+  fn set_language(&mut self, language: Option<Lang>, cx: &mut Context<Self>) {
+    self.settings.language = language;
+    self.persist_settings();
+    i18n::apply(language);
+    cx.notify();
+  }
+
+  fn set_theme(&mut self, theme: Option<ThemePref>, window: &mut Window, cx: &mut Context<Self>) {
+    self.settings.theme = theme;
+    self.persist_settings();
+    match theme {
+      Some(ThemePref::Light) => Theme::change(ThemeMode::Light, None, cx),
+      Some(ThemePref::Dark) => Theme::change(ThemeMode::Dark, None, cx),
+      None => Theme::sync_system_appearance(Some(window), cx),
+    }
+    cx.notify();
+  }
+
+  fn render_screen(
+    &self,
+    screen: &Screen,
+    palette: GuiPalette,
+    cx: &mut Context<Self>,
+    fade: ScreenFade,
+  ) -> gpui::AnyElement {
+    match screen {
+      Screen::Difficulty => self.render_menu(palette, cx, fade),
+      Screen::Playing {
+        level,
+        state,
+        message,
+        ..
+      } => self.render_playing(palette, *level, state, message, cx, fade),
+      Screen::Stats => self.render_stats(palette, cx),
+      Screen::CustomSetup {
+        min,
+        max,
+        max_attempts,
+      } => self.render_custom_setup(palette, *min, *max, *max_attempts, cx),
+      Screen::Settings => self.render_settings(palette, cx),
+    }
   }
 
   fn render_transition(
@@ -286,6 +394,43 @@ impl MobileGuessGame {
     palette: GuiPalette,
     cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
+    let morph = matches!(
+      (&self.screen, &trans.target),
+      (Screen::Difficulty, Screen::Playing { .. }) | (Screen::Playing { .. }, Screen::Difficulty)
+    );
+    if !morph {
+      let source = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(self.render_screen(&self.screen, palette, cx, ScreenFade::None))
+        .with_animation("m-trans-fade-out", content_out_anim(), |el, d| {
+          el.opacity(1.0 - d)
+        });
+      let destination = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(self.render_screen(&trans.target, palette, cx, ScreenFade::None))
+        .with_animation("m-trans-fade-in", content_in_anim(), |el, d| el.opacity(d));
+      return div()
+        .relative()
+        .flex_1()
+        .w_full()
+        .overflow_hidden()
+        .child(source)
+        .child(
+          div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .left_0()
+            .child(destination),
+        )
+        .into_any_element();
+    }
+
     let to_game = matches!(trans.target, Screen::Playing { .. });
 
     // Radar geometry (mirrors the menu canvas) and the playing screen's ring
@@ -584,10 +729,11 @@ impl MobileGuessGame {
               .justify_between()
               .child(
                 div()
+                  .font_family(MONO_FONT)
                   .text_base()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.foreground))
-                  .child(mode.name),
+                  .child(mode.level.label()),
               )
               .child(
                 div()
@@ -598,11 +744,7 @@ impl MobileGuessGame {
                   .font_family(MONO_FONT)
                   .font_weight(FontWeight::BOLD)
                   .text_xs()
-                  .text_color(rgb(if extreme {
-                    palette.hot
-                  } else {
-                    palette.accent
-                  }))
+                  .text_color(rgb(if extreme { palette.hot } else { palette.accent }))
                   .child(badge),
               ),
           )
@@ -614,11 +756,13 @@ impl MobileGuessGame {
       .absolute()
       .top(px(10.0))
       .right(px(10.0))
-      .child(Self::theme_toggle(palette, cx));
+      .child(Self::settings_button(palette, cx));
     let toggle = match fade {
       ScreenFade::None => toggle.into_any_element(),
       ScreenFade::Out => toggle
-        .with_animation("menu-toggle-out", content_out_anim(), |el, d| el.opacity(1.0 - d))
+        .with_animation("menu-toggle-out", content_out_anim(), |el, d| {
+          el.opacity(1.0 - d)
+        })
         .into_any_element(),
       ScreenFade::In => toggle
         .with_animation("menu-toggle-in", content_in_anim(), |el, d| el.opacity(d))
@@ -657,7 +801,7 @@ impl MobileGuessGame {
           .text_xs()
           .text_color(rgb(palette.muted))
           .mb(px(20.0))
-          .child("ACOUSTIC CANDIDATE LOCATOR"),
+          .child(t!("menu.tagline").to_string()),
       )
       .child(
         div()
@@ -666,7 +810,7 @@ impl MobileGuessGame {
           .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.accent))
           .mb(px(12.0))
-          .child("— SELECT SECTOR DENSITY —"),
+          .child(t!("menu.select_difficulty").to_string()),
       )
       .child(cards)
       .child(
@@ -687,7 +831,7 @@ impl MobileGuessGame {
               .text_xs()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child("CUSTOM")
+              .child(t!("menu.custom_short").to_string())
               .on_click(cx.listener(|this, _, _, cx| {
                 this.screen = Screen::CustomSetup {
                   min: 1,
@@ -710,17 +854,18 @@ impl MobileGuessGame {
               .text_xs()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.foreground))
-              .child(format!("STATS ({})", self.stats.current_streak))
+              .child(t!("menu.stats_compact", count = self.stats.current_streak).to_string())
               .on_click(cx.listener(|this, _, _, cx| {
-                this.screen = Screen::Stats;
-                cx.notify();
+                this.begin_transition(Screen::Stats, cx);
               })),
           ),
       );
     let content = match fade {
       ScreenFade::None => content.into_any_element(),
       ScreenFade::Out => content
-        .with_animation("menu-content-out", content_out_anim(), |el, d| el.opacity(1.0 - d))
+        .with_animation("menu-content-out", content_out_anim(), |el, d| {
+          el.opacity(1.0 - d)
+        })
         .into_any_element(),
       ScreenFade::In => content
         .with_animation("menu-content-in", content_in_anim(), |el, d| el.opacity(d))
@@ -761,15 +906,16 @@ impl MobileGuessGame {
     let hint_pill = if let Some(hint) = &state.hint_text {
       div()
         .px(px(10.0))
-        .py(px(3.0))
         .h(px(MODE_PILL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded_full()
         .bg(rgba(accent_soft(palette.accent)))
         .border_1()
         .border_color(rgb(palette.accent))
         .font_family(MONO_FONT)
         .text_xs()
-        .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.accent))
         .child(hint.clone())
         .into_any_element()
@@ -777,17 +923,18 @@ impl MobileGuessGame {
       div()
         .id("mobile-hint")
         .px(px(10.0))
-        .py(px(3.0))
         .h(px(MODE_PILL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_center()
         .rounded_full()
         .bg(rgb(palette.surface))
         .border_1()
         .border_color(rgba(border_subtle(palette.muted)))
         .font_family(MONO_FONT)
         .text_xs()
-        .font_weight(FontWeight::BOLD)
         .text_color(rgb(palette.muted))
-        .child("HINT")
+        .child(t!("play.hint").to_string())
         .on_click(cx.listener(|this, _, _, cx| {
           this.trigger_hint(cx);
         }))
@@ -803,15 +950,16 @@ impl MobileGuessGame {
       .child(
         div()
           .px(px(12.0))
-          .py(px(3.0))
           .h(px(MODE_PILL_HEIGHT))
+          .flex()
+          .items_center()
+          .justify_center()
           .rounded_full()
           .bg(rgba(accent_soft(palette.accent)))
           .border_1()
           .border_color(rgba(border_subtle(palette.accent)))
           .font_family(MONO_FONT)
           .text_xs()
-          .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.accent))
           .child(level.pill_label()),
       )
@@ -836,7 +984,7 @@ impl MobileGuessGame {
           .text_size(px(10.0))
           .font_weight(FontWeight::BOLD)
           .whitespace_nowrap()
-          .child("TOO LOW"),
+          .child(t!("play.too_low").to_string()),
       );
 
     let dir_high = div()
@@ -858,7 +1006,7 @@ impl MobileGuessGame {
           .text_size(px(10.0))
           .font_weight(FontWeight::BOLD)
           .whitespace_nowrap()
-          .child("TOO HIGH"),
+          .child(t!("play.too_high").to_string()),
       );
 
     let pulse_ring = div()
@@ -890,7 +1038,7 @@ impl MobileGuessGame {
           .text_size(px(10.0))
           .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.muted))
-          .child("GUESSES"),
+          .child(t!("play.guesses").to_string()),
       )
       .child(
         div()
@@ -921,7 +1069,7 @@ impl MobileGuessGame {
           .text_size(px(10.0))
           .font_weight(FontWeight::BOLD)
           .text_color(rgb(palette.muted))
-          .child("RANGE"),
+          .child(t!("play.range").to_string()),
       )
       .child(
         div()
@@ -970,12 +1118,12 @@ impl MobileGuessGame {
       .items_center()
       .justify_between()
       .child(Self::difficulty_button(palette, cx))
-      .child(Self::theme_toggle(palette, cx));
+      .child(Self::settings_button(palette, cx));
 
     let numberline_card = self.render_numberline(palette, state);
     let candidates_panel = self.render_candidates_panel(palette, state, cx);
 
-    let mut page = div().relative().flex_1().w_full().child(
+    let mut page = div().relative().flex_1().min_h_0().w_full().child(
       div()
         .id("playing-scroll")
         .size_full()
@@ -1030,21 +1178,33 @@ impl MobileGuessGame {
     }
   }
 
-  fn start_custom_game(&mut self, min: u8, max: u8, max_attempts: Option<usize>, cx: &mut Context<Self>) {
+  fn start_custom_game(
+    &mut self,
+    min: u8,
+    max: u8,
+    max_attempts: Option<usize>,
+    cx: &mut Context<Self>,
+  ) {
     let state = GameState::new_custom(min, max, max_attempts);
     self.transition = None;
     self.screen = Screen::Playing {
       level: Level::Hard,
       level_key: "Custom".to_string(),
       state,
-      message: format!("Custom range {min}–{max}. Good luck!"),
+      message: t!("play.start_custom", min = min, max = max).to_string(),
     };
     cx.notify();
   }
 
   fn render_stats(&self, palette: GuiPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let mut entries: Vec<(String, String)> = Level::ALL
+      .iter()
+      .map(|level| (level.stat_key().to_string(), level.label()))
+      .collect();
+    entries.push(("Custom".to_string(), t!("level.custom").to_string()));
+
     let mut rows = Vec::new();
-    for name in ["Easy", "Medium", "Hard", "Extreme", "Custom"] {
+    for (name, label) in &entries {
       let s = self.stats.by_level.get(name).cloned().unwrap_or_default();
       let best = s
         .best_attempts
@@ -1067,18 +1227,19 @@ impl MobileGuessGame {
             div()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child(name),
+              .child(label.clone()),
           )
           .child(
-            div()
-              .text_color(rgb(palette.foreground))
-              .child(format!(
-                "{}W/{}P ({}%) · Best: {}",
-                s.games_won,
-                s.games_played,
-                s.win_rate_pct(),
-                best
-              )),
+            div().text_color(rgb(palette.foreground)).child(
+              t!(
+                "stats.row",
+                won = s.games_won,
+                played = s.games_played,
+                rate = s.win_rate_pct(),
+                best = best.as_str()
+              )
+              .to_string(),
+            ),
           ),
       );
     }
@@ -1103,7 +1264,7 @@ impl MobileGuessGame {
               .text_base()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child("PLAYER STATS"),
+              .child(t!("stats.title").to_string()),
           )
           .child(
             div()
@@ -1111,8 +1272,9 @@ impl MobileGuessGame {
               .text_xs()
               .text_color(rgb(palette.foreground))
               .child(format!(
-                "Streak: {} · Best: {}",
-                self.stats.current_streak, self.stats.best_streak
+                "{} · {}",
+                t!("stats.current_streak", count = self.stats.current_streak),
+                t!("stats.best_streak", count = self.stats.best_streak)
               )),
           )
           .children(rows)
@@ -1132,11 +1294,8 @@ impl MobileGuessGame {
                   .text_xs()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.background))
-                  .child("BACK")
-                  .on_click(cx.listener(|this, _, _, cx| {
-                    this.screen = Screen::Difficulty;
-                    cx.notify();
-                  })),
+                  .child(t!("common.back").to_string())
+                  .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
               )
               .child(
                 div()
@@ -1150,7 +1309,7 @@ impl MobileGuessGame {
                   .font_family(MONO_FONT)
                   .text_xs()
                   .text_color(rgb(palette.muted))
-                  .child("RESET")
+                  .child(t!("stats.reset_short").to_string())
                   .on_click(cx.listener(|this, _, _, cx| {
                     this.stats = PlayerStats::default();
                     if let Some(path) = &this.stats_path {
@@ -1160,6 +1319,162 @@ impl MobileGuessGame {
                   })),
               ),
           ),
+      )
+      .into_any_element()
+  }
+
+  fn render_settings(&self, palette: GuiPalette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    let option_style = |label: String, selected: bool| {
+      div()
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if selected {
+          rgb(palette.accent)
+        } else {
+          rgba(border_subtle(palette.muted))
+        })
+        .bg(if selected {
+          rgba(accent_soft(palette.accent))
+        } else {
+          rgb(palette.surface)
+        })
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(if selected {
+          palette.accent
+        } else {
+          palette.foreground
+        }))
+        .child(label)
+    };
+    let section_label = |label: String| {
+      div()
+        .font_family(MONO_FONT)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(palette.muted))
+        .child(label)
+    };
+
+    let language_row = div()
+      .w_full()
+      .flex()
+      .flex_col()
+      .gap(px(6.0))
+      .child(section_label(t!("settings.language").to_string()))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .gap(px(8.0))
+          .child(
+            option_style(
+              t!("settings.follow_system").to_string(),
+              self.settings.language.is_none(),
+            )
+            .id("m-lang-follow")
+            .on_click(cx.listener(|this, _, _, cx| this.set_language(None, cx))),
+          )
+          .child(
+            option_style(
+              Lang::En.label().to_string(),
+              self.settings.language == Some(Lang::En),
+            )
+            .id("m-lang-en")
+            .on_click(cx.listener(|this, _, _, cx| this.set_language(Some(Lang::En), cx))),
+          )
+          .child(
+            option_style(
+              Lang::Uk.label().to_string(),
+              self.settings.language == Some(Lang::Uk),
+            )
+            .id("m-lang-uk")
+            .on_click(cx.listener(|this, _, _, cx| this.set_language(Some(Lang::Uk), cx))),
+          ),
+      );
+
+    let theme_row = div()
+      .w_full()
+      .flex()
+      .flex_col()
+      .gap(px(6.0))
+      .child(section_label(t!("settings.theme").to_string()))
+      .child(
+        div()
+          .flex()
+          .flex_wrap()
+          .gap(px(8.0))
+          .child(
+            option_style(
+              t!("settings.follow_system").to_string(),
+              self.settings.theme.is_none(),
+            )
+            .id("m-theme-follow")
+            .on_click(cx.listener(|this, _, window, cx| this.set_theme(None, window, cx))),
+          )
+          .child(
+            option_style(
+              t!("settings.theme_dark").to_string(),
+              self.settings.theme == Some(ThemePref::Dark),
+            )
+            .id("m-theme-dark")
+            .on_click(
+              cx.listener(|this, _, window, cx| this.set_theme(Some(ThemePref::Dark), window, cx)),
+            ),
+          )
+          .child(
+            option_style(
+              t!("settings.theme_light").to_string(),
+              self.settings.theme == Some(ThemePref::Light),
+            )
+            .id("m-theme-light")
+            .on_click(
+              cx.listener(|this, _, window, cx| this.set_theme(Some(ThemePref::Light), window, cx)),
+            ),
+          ),
+      );
+
+    let back = div()
+      .id("m-settings-back")
+      .px(px(14.0))
+      .py(px(8.0))
+      .rounded(px(8.0))
+      .bg(rgb(palette.accent))
+      .font_family(MONO_FONT)
+      .text_xs()
+      .font_weight(FontWeight::BOLD)
+      .text_color(rgb(palette.background))
+      .child(t!("common.back").to_string())
+      .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
+
+    div()
+      .flex_1()
+      .w_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .px(px(16.0))
+      .child(
+        div()
+          .w_full()
+          .max_w(px(340.0))
+          .flex()
+          .flex_col()
+          .gap(px(12.0))
+          .child(
+            div()
+              .font_family(MONO_FONT)
+              .text_base()
+              .font_weight(FontWeight::BOLD)
+              .text_color(rgb(palette.accent))
+              .child(t!("settings.title").to_string()),
+          )
+          .child(language_row)
+          .child(theme_row)
+          .child(div().flex().child(back)),
       )
       .into_any_element()
   }
@@ -1174,7 +1489,7 @@ impl MobileGuessGame {
   ) -> gpui::AnyElement {
     let tries_label = max_attempts
       .map(|a| a.to_string())
-      .unwrap_or_else(|| "UNLIMITED".to_string());
+      .unwrap_or_else(|| t!("common.unlimited").to_string());
 
     div()
       .flex_1()
@@ -1196,7 +1511,7 @@ impl MobileGuessGame {
               .text_base()
               .font_weight(FontWeight::BOLD)
               .text_color(rgb(palette.accent))
-              .child("CUSTOM MODE"),
+              .child(t!("custom.title").to_string()),
           )
           .child(
             div()
@@ -1209,7 +1524,7 @@ impl MobileGuessGame {
               .bg(rgb(palette.surface))
               .font_family(MONO_FONT)
               .text_xs()
-              .child(format!("MIN: {min}"))
+              .child(format!("{}: {min}", t!("custom.min")))
               .child(
                 div()
                   .flex()
@@ -1257,7 +1572,7 @@ impl MobileGuessGame {
               .bg(rgb(palette.surface))
               .font_family(MONO_FONT)
               .text_xs()
-              .child(format!("MAX: {max}"))
+              .child(format!("{}: {max}", t!("custom.max")))
               .child(
                 div()
                   .flex()
@@ -1305,7 +1620,7 @@ impl MobileGuessGame {
               .bg(rgb(palette.surface))
               .font_family(MONO_FONT)
               .text_xs()
-              .child(format!("TRIES: {tries_label}"))
+              .child(format!("{}: {tries_label}", t!("custom.tries")))
               .child(
                 div()
                   .flex()
@@ -1365,7 +1680,7 @@ impl MobileGuessGame {
                   .text_xs()
                   .font_weight(FontWeight::BOLD)
                   .text_color(rgb(palette.background))
-                  .child("START")
+                  .child(t!("custom.start_short").to_string())
                   .on_click(cx.listener(move |this, _, _, cx| {
                     this.start_custom_game(min, max, max_attempts, cx);
                   })),
@@ -1382,7 +1697,7 @@ impl MobileGuessGame {
                   .font_family(MONO_FONT)
                   .text_xs()
                   .text_color(rgb(palette.muted))
-                  .child("BACK")
+                  .child(t!("common.back").to_string())
                   .on_click(cx.listener(|this, _, _, cx| {
                     this.screen = Screen::Difficulty;
                     cx.notify();
@@ -1489,23 +1804,23 @@ impl MobileGuessGame {
       .flex_wrap()
       .items_center()
       .gap(px(6.0));
+    let mut chip_numbers: Vec<Option<u8>> = Vec::new();
     if state.guesses.is_empty() {
+      chip_numbers.push(None);
       chips = chips.child(
         div()
           .text_xs()
           .text_color(rgb(palette.muted))
-          .child("Your picks land here"),
+          .child(t!("numberline.empty").to_string()),
       );
     } else {
       if truncated {
-        chips = chips.child(
-          div()
-            .text_xs()
-            .text_color(rgb(palette.muted))
-            .child("…"),
-        );
+        chip_numbers.push(None);
+        chips = chips.child(div().text_xs().text_color(rgb(palette.muted)).child("…"));
       }
       for &g in state.guesses.iter().take(shown).rev() {
+        chip_numbers.push(Some(g));
+        let hidden = self.flight.as_ref().is_some_and(|f| f.number == g);
         let dir = state.direction_of(g);
         let (arrow, color, is_win) = match dir {
           GuessDirection::Low => ("▲", palette.cold, false),
@@ -1519,7 +1834,7 @@ impl MobileGuessGame {
             .rounded_full()
             .border_1()
             .border_color(if is_win {
-              rgb(palette.win).into()
+              rgb(palette.win)
             } else {
               rgba(border_strong(palette.accent))
             })
@@ -1528,10 +1843,17 @@ impl MobileGuessGame {
             .text_xs()
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(color))
+            .opacity(if hidden { 0.0 } else { 1.0 })
             .child(format!("{g} {arrow}")),
         );
       }
     }
+
+    *self.chip_numbers.borrow_mut() = chip_numbers;
+    let chip_bounds = self.chip_bounds.clone();
+    let chips = chips.on_children_prepainted(move |children, _, _| {
+      *chip_bounds.borrow_mut() = children;
+    });
 
     div()
       .w_full()
@@ -1557,7 +1879,11 @@ impl MobileGuessGame {
               .flex()
               .items_center()
               .gap(px(4.0))
-              .child(div().text_color(rgb(palette.muted)).child("ACTIVE RANGE:"))
+              .child(
+                div()
+                  .text_color(rgb(palette.muted))
+                  .child(t!("numberline.active_range").to_string()),
+              )
               .child(
                 div()
                   .font_weight(FontWeight::BOLD)
@@ -1568,7 +1894,7 @@ impl MobileGuessGame {
           .child(
             div()
               .text_color(rgb(palette.muted))
-              .child(format!("{}% NARROWED", state.narrowed_pct())),
+              .child(t!("numberline.narrowed", pct = state.narrowed_pct()).to_string()),
           ),
       )
       .child(
@@ -1603,13 +1929,14 @@ impl MobileGuessGame {
   ) -> gpui::AnyElement {
     let buttons = state.current_buttons();
     let label = if state.max <= 10 {
-      "OPTIONS (1 – 10)".to_string()
+      t!("candidates.options").to_string()
     } else {
-      format!("{} RANDOM OPTIONS IN 1 – {}", buttons.len(), state.max)
+      t!("candidates.random", count = buttons.len(), max = state.max).to_string()
     };
 
     let won = state.won();
     let over = won || state.lost();
+    *self.candidate_numbers.borrow_mut() = buttons.to_vec();
     let mut grid = div().w_full().grid().grid_cols(5).gap(px(8.0));
     for &number in buttons {
       let is_winner = won && number == state.secret;
@@ -1620,14 +1947,14 @@ impl MobileGuessGame {
         .rounded(px(12.0))
         .border_1()
         .border_color(if is_winner {
-          rgb(palette.win).into()
+          rgb(palette.win)
         } else {
           rgba(border_strong(palette.accent))
         })
         .bg(if is_winner {
           rgba(with_alpha(palette.win, 0x2E))
         } else {
-          rgb(palette.surface).into()
+          rgb(palette.surface)
         })
         .flex()
         .items_center()
@@ -1650,10 +1977,42 @@ impl MobileGuessGame {
         btn
           .cursor_pointer()
           .active(|s| s.bg(rgba(accent_soft(palette.accent))))
-          .on_click(cx.listener(move |this, _, _, cx| this.guess(number, cx)))
+          .on_click(cx.listener(move |this, _, _, cx| {
+            let from = {
+              let numbers = this.candidate_numbers.borrow();
+              numbers
+                .iter()
+                .position(|n| *n == number)
+                .and_then(|index| this.candidate_bounds.borrow().get(index).copied())
+            };
+            let was_transitioning = this.transition.is_some();
+            this.guess(number, cx);
+            let still_playing = matches!(
+              &this.screen,
+              Screen::Playing { state, .. } if !state.won() && !state.lost()
+            );
+            if let Some(from) = from
+              && still_playing
+              && !was_transitioning
+              && !cx.reduce_motion()
+            {
+              this.flight = Some(GuessFlight {
+                number,
+                from,
+                to: None,
+                started: Some(Instant::now()),
+              });
+              cx.notify();
+            }
+          }))
       };
       grid = grid.child(btn);
     }
+
+    let candidate_bounds = self.candidate_bounds.clone();
+    let grid = grid.on_children_prepainted(move |children, _, _| {
+      *candidate_bounds.borrow_mut() = children;
+    });
 
     div()
       .w_full()
@@ -1686,12 +2045,17 @@ impl MobileGuessGame {
     state: &GameState,
     cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
-    let unit = if state.attempts == 1 {
-      "guess"
+    let fanfare = if cx.reduce_motion() {
+      1.0
     } else {
-      "guesses"
+      self
+        .win_started
+        .map(|start| {
+          (start.elapsed().as_secs_f32() % FANFARE_DURATION.as_secs_f32())
+            / FANFARE_DURATION.as_secs_f32()
+        })
+        .unwrap_or(0.0)
     };
-    let angle = (self.tick as f32 * 0.03) % std::f32::consts::TAU;
     let win_hex = palette.win;
 
     let lock_reticle = canvas(
@@ -1718,21 +2082,6 @@ impl MobileGuessGame {
           1.0,
           rgba(with_alpha(win_hex, 0x45)).into(),
         );
-
-        let mut arc = PathBuilder::stroke(px(2.0));
-        let steps = 16;
-        for i in 0..=steps {
-          let a = angle + (i as f32 / steps as f32) * 1.3;
-          let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-          if i == 0 {
-            arc.move_to(p);
-          } else {
-            arc.line_to(p);
-          }
-        }
-        if let Ok(path) = arc.build() {
-          window.paint_path(path, rgb(win_hex));
-        }
 
         let tick_color: Hsla = rgba(with_alpha(win_hex, 0x70)).into();
         let mut ticks = PathBuilder::stroke(px(1.2));
@@ -1763,6 +2112,7 @@ impl MobileGuessGame {
       .items_center()
       .justify_center()
       .px(px(18.0))
+      .child(fanfare_canvas(palette, fanfare))
       .child(
         div()
           .relative()
@@ -1787,7 +2137,7 @@ impl MobileGuessGame {
               .text_xs()
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(palette.win))
-              .child("SIGNAL LOCKED"),
+              .child(t!("win.badge").to_string()),
           )
           .child(
             div()
@@ -1814,7 +2164,7 @@ impl MobileGuessGame {
               .text_sm()
               .text_color(rgb(palette.muted))
               .mb(px(4.0))
-              .child(format!("Target acquired in {} {unit}.", state.attempts)),
+              .child(t!("win.detail", attempts = state.attempts).to_string()),
           )
           .child(
             div()
@@ -1837,7 +2187,7 @@ impl MobileGuessGame {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("New Scan")
+                  .child(t!("common.play_again").to_string())
                   .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
               )
               .child(
@@ -1856,7 +2206,7 @@ impl MobileGuessGame {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("Change Difficulty")
+                  .child(t!("common.change_difficulty").to_string())
                   .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
               ),
           ),
@@ -1910,7 +2260,7 @@ impl MobileGuessGame {
               .text_xs()
               .font_weight(FontWeight::EXTRA_BOLD)
               .text_color(rgb(loss_hex))
-              .child("SIGNAL LOST"),
+              .child(t!("loss.badge").to_string()),
           )
           .child(
             div()
@@ -1937,7 +2287,7 @@ impl MobileGuessGame {
               .text_sm()
               .text_color(rgb(palette.muted))
               .mb(px(4.0))
-              .child(format!("Out of tries — the number was {}.", state.secret)),
+              .child(t!("loss.detail", secret = state.secret).to_string()),
           )
           .child(
             div()
@@ -1960,7 +2310,7 @@ impl MobileGuessGame {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("New Scan")
+                  .child(t!("common.play_again").to_string())
                   .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
               )
               .child(
@@ -1979,7 +2329,7 @@ impl MobileGuessGame {
                   .font_weight(FontWeight::BOLD)
                   .whitespace_nowrap()
                   .cursor_pointer()
-                  .child("Change Difficulty")
+                  .child(t!("common.change_difficulty").to_string())
                   .on_click(cx.listener(|this, _, _, cx| this.show_menu(cx))),
               ),
           ),
@@ -2049,6 +2399,61 @@ impl MobileGuessGame {
       false
     }
   }
+
+  fn render_guess_flight(
+    &self,
+    palette: GuiPalette,
+    flight: &GuessFlight,
+    to: &Bounds<Pixels>,
+  ) -> gpui::AnyElement {
+    let from = flight.from;
+    let to = *to;
+    let number = flight.number;
+    let fx = f32::from(from.origin.x);
+    let fy = f32::from(from.origin.y);
+    let fw = f32::from(from.size.width);
+    let fh = f32::from(from.size.height);
+    let tx = f32::from(to.origin.x);
+    let ty = f32::from(to.origin.y);
+    let tw = f32::from(to.size.width);
+    let th = f32::from(to.size.height);
+    div()
+      .id("guess-flight")
+      .absolute()
+      .left(px(fx))
+      .top(px(fy))
+      .w(px(fw))
+      .h(px(fh))
+      .rounded(px(12.0))
+      .bg(rgb(palette.surface))
+      .border_1()
+      .border_color(rgba(border_strong(palette.accent)))
+      .flex()
+      .items_center()
+      .justify_center()
+      .overflow_hidden()
+      .font_family(MONO_FONT)
+      .text_base()
+      .font_weight(FontWeight::EXTRA_BOLD)
+      .text_color(rgb(palette.foreground))
+      .child(number.to_string())
+      .with_animation(
+        "guess-flight",
+        gpui::Animation::new(FLIGHT_DURATION).with_easing(ease_in_out),
+        move |el, d| {
+          let w = fw + (tw - fw) * d;
+          let h = fh + (th - fh) * d;
+          let radius = 12.0 + (th * 0.5 - 12.0) * d;
+          el.left(px(fx + (tx - fx) * d))
+            .top(px(fy + (ty - fy) * d))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius))
+            .opacity(1.0 - d * d)
+        },
+      )
+      .into_any_element()
+  }
 }
 
 impl Render for MobileGuessGame {
@@ -2072,6 +2477,19 @@ impl Render for MobileGuessGame {
 
     let dark = Theme::global(cx).is_dark();
     let palette = GuiPalette::new(dark);
+
+    if let Some(flight) = &mut self.flight
+      && flight.to.is_none()
+      && !cx.reduce_motion()
+    {
+      let numbers = self.chip_numbers.borrow();
+      let bounds = self.chip_bounds.borrow();
+      if let Some(index) = numbers.iter().position(|n| *n == Some(flight.number))
+        && let Some(bound) = bounds.get(index)
+      {
+        flight.to = Some(*bound);
+      }
+    }
     #[cfg(target_os = "android")]
     gpui_mobile::set_system_chrome(&gpui_mobile::SystemChromeStyle {
       status_bar_color: Some(palette.background),
@@ -2093,21 +2511,7 @@ impl Render for MobileGuessGame {
         palette,
         cx,
       ),
-      None => match &self.screen {
-        Screen::Difficulty => self.render_menu(palette, cx, ScreenFade::None),
-        Screen::Playing {
-          level,
-          state,
-          message,
-          ..
-        } => self.render_playing(palette, *level, state, message, cx, ScreenFade::None),
-        Screen::Stats => self.render_stats(palette, cx),
-        Screen::CustomSetup {
-          min,
-          max,
-          max_attempts,
-        } => self.render_custom_setup(palette, *min, *max, *max_attempts, cx),
-      },
+      None => self.render_screen(&self.screen, palette, cx, ScreenFade::None),
     };
 
     if self.transition.is_some() && !cx.reduce_motion() {
@@ -2124,7 +2528,20 @@ impl Render for MobileGuessGame {
       });
     }
 
-    let app = div()
+    if self.flight.is_some() && !cx.reduce_motion() {
+      cx.on_next_frame(window, |this, _, cx| {
+        let done = this
+          .flight
+          .as_ref()
+          .is_some_and(|f| f.started.is_some_and(|s| s.elapsed() >= FLIGHT_DURATION));
+        if done {
+          this.flight = None;
+        }
+        cx.notify();
+      });
+    }
+
+    let mut app = div()
       .relative()
       .size_full()
       .flex()
@@ -2140,16 +2557,18 @@ impl Render for MobileGuessGame {
           .pt(px(top_pad))
           .child(body),
       );
+
+    if let Some(flight) = &self.flight
+      && let Some(to) = &flight.to
+    {
+      app = app.child(self.render_guess_flight(palette, flight, to));
+    }
+
     app
   }
 }
 
-
-fn pill_button(
-  id: &'static str,
-  label: &'static str,
-  palette: GuiPalette,
-) -> gpui::Stateful<gpui::Div> {
+fn pill_button(id: &'static str, label: String, palette: GuiPalette) -> gpui::Stateful<gpui::Div> {
   div()
     .id(id)
     .px(px(12.0))
@@ -2174,13 +2593,11 @@ fn full_anim() -> gpui::Animation {
 
 // Content leaves during the first 60% of the morph, enters during the last 40%.
 fn content_out_anim() -> gpui::Animation {
-  gpui::Animation::new(TRANSITION_DURATION)
-    .with_easing(|d| ease_in_out((d / 0.6).min(1.0)))
+  gpui::Animation::new(TRANSITION_DURATION).with_easing(|d| ease_in_out((d / 0.6).min(1.0)))
 }
 
 fn content_in_anim() -> gpui::Animation {
-  gpui::Animation::new(TRANSITION_DURATION)
-    .with_easing(|d| ease_in_out(((d - 0.6) / 0.4).max(0.0)))
+  gpui::Animation::new(TRANSITION_DURATION).with_easing(|d| ease_in_out(((d - 0.6) / 0.4).max(0.0)))
 }
 
 fn ease_in_out(d: f32) -> f32 {
@@ -2207,6 +2624,66 @@ fn paint_circle_stroke(window: &mut Window, cx: f32, cy: f32, r: f32, width: f32
   if let Ok(path) = builder.build() {
     window.paint_path(path, color);
   }
+}
+
+fn fanfare_canvas(palette: GuiPalette, progress: f32) -> impl gpui::IntoElement {
+  canvas(
+    |_, _, _| {},
+    move |bounds, _, window, _| {
+      if progress >= 1.0 {
+        return;
+      }
+      let w = f32::from(bounds.size.width);
+      let h = f32::from(bounds.size.height);
+      let cx = f32::from(bounds.origin.x) + w * 0.5;
+      let cy = f32::from(bounds.origin.y) + h * 0.5;
+      let reach = w.min(h) * 0.7;
+      let colors = [
+        palette.win,
+        palette.accent,
+        palette.cold,
+        palette.warm,
+        palette.hot,
+      ];
+      for ring in 0..2 {
+        let start = ring as f32 * 0.12;
+        let local = ((progress - start).max(0.0) / (1.0 - start)).min(1.0);
+        if local <= 0.0 || local >= 1.0 {
+          continue;
+        }
+        let alpha = ((1.0 - local) * 140.0) as u8;
+        paint_circle_stroke(
+          window,
+          cx,
+          cy,
+          reach * (0.15 + local * 0.85),
+          2.0,
+          rgba(with_alpha(palette.win, alpha)).into(),
+        );
+      }
+      for i in 0..28 {
+        let angle = i as f32 * 2.399963;
+        let speed = 0.55 + (i % 5) as f32 * 0.08;
+        let x = cx + angle.cos() * speed * reach * progress;
+        let y =
+          cy + (angle.sin() * speed - 0.45) * reach * progress + reach * progress * progress * 0.9;
+        let dot = (i % 3) as f32 * 2.0 + 3.0;
+        let alpha = ((1.0 - progress) * 255.0) as u8;
+        let color = colors[i % colors.len()];
+        let dot_bounds = Bounds {
+          origin: point(px(x), px(y)),
+          size: size(px(dot), px(dot)),
+        };
+        window.paint_quad(
+          fill(dot_bounds, rgba(with_alpha(color, alpha))).corner_radii(px(dot * 0.25)),
+        );
+      }
+    },
+  )
+  .size_full()
+  .absolute()
+  .top_0()
+  .left_0()
 }
 
 #[cfg(test)]
@@ -2266,7 +2743,9 @@ mod tests {
       assert!(cx.reduce_motion());
     });
     cx.update(|_, cx| {
-      game.update(cx, |game, _| game.theme_override = true);
+      game.update(cx, |game, _| {
+        game.settings.theme = Some(super::ThemePref::Dark)
+      });
     });
     cx.update(|_, cx| {
       crate::IosPreferences {
@@ -2286,5 +2765,4 @@ mod tests {
       );
     });
   }
-
 }
