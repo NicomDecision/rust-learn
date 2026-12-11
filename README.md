@@ -1,5 +1,11 @@
 # Guess the Number
 
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/NicomDecision/rust-learn/HEAD/script/install.sh)"
+```
+
+Run `guess-game` for the desktop GUI or `guess-game --cli` for the terminal UI. The installer downloads the latest Linux (x86_64) or macOS (Intel and Apple Silicon) release into `~/.local/bin` and adds it to your shell profile when needed; restart your shell after the first install. Use `--prefix DIR` or `PREFIX` to change the location, and `--uninstall` to remove the binary.
+
 One binary, two frontends:
 
 - **Desktop GUI** — GPUI Kit, default.

@@ -85,17 +85,46 @@ jobs:
 
   build-macos:
     needs: prepare-release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.prepare-release.outputs.sha }}
       - uses: dtolnay/rust-toolchain@stable
+      - name: Add macOS target
+        run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
       - name: Build release binary
-        run: cargo build --release --verbose
-      - name: Prepare macOS release asset
-        run: cp target/release/guess-game guess-game-macos
+        run: cargo build --release --verbose --target ${{ matrix.target }}
+      - name: Prepare macOS slice
+        run: cp target/${{ matrix.target }}/release/guess-game guess-game-macos-${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-slice-${{ matrix.target }}
+          path: guess-game-macos-${{ matrix.target }}
+
+  universal-macos:
+    needs: build-macos
+    runs-on: blacksmith-6vcpu-macos-26
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: macos-slice-*
+          path: slices
+          merge-multiple: true
+      - name: Create universal binary
+        run: |
+          lipo -create \
+            slices/guess-game-macos-aarch64-apple-darwin \
+            slices/guess-game-macos-x86_64-apple-darwin \
+            -output guess-game-macos
+          lipo -info guess-game-macos
       - uses: actions/upload-artifact@v7
         with:
           name: macos-binary
@@ -149,7 +178,7 @@ jobs:
           path: guess-game-android-arm64.apk
 
   publish-release:
-    needs: [prepare-release, build-linux, build-macos, build-ios, build-ios-simulator, build-android]
+    needs: [prepare-release, build-linux, universal-macos, build-ios, build-ios-simulator, build-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
