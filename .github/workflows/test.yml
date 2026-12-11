@@ -16,26 +16,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test-root:
-    name: Desktop unit tests
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup
-      - name: Run desktop tests
-        run: cargo test --verbose
-
-  test-android:
-    name: Android Rust unit tests
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Desktop unit tests
+            directory: .
+            workspaces: ". -> target"
+            command: cargo test --verbose
+          - name: Android Rust unit tests
+            directory: mobile-rust
+            workspaces: "mobile-rust -> target"
+            command: cargo test --verbose --features test-support
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup
         with:
-          workspaces: mobile-rust -> target
-      - name: Run Android tests
-        working-directory: mobile-rust
-        run: cargo test --verbose --features test-support
+          workspaces: ${{ matrix.workspaces }}
+      - name: Run tests
+        working-directory: ${{ matrix.directory }}
+        run: ${{ matrix.command }}
 
   check-ios-linux:
     name: iOS Rust cross-check
