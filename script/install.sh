@@ -16,6 +16,62 @@ prefix_explicit=0
 [ -n "${PREFIX:-}" ] && prefix_explicit=1
 uninstall=0
 
+if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
+  c_reset=$'\033[0m'
+  c_bold=$'\033[1m'
+  c_dim=$'\033[2m'
+  c_cyan=$'\033[36m'
+  c_green=$'\033[32m'
+  c_yellow=$'\033[33m'
+  show_progress=1
+else
+  c_reset="" c_bold="" c_dim="" c_cyan="" c_green="" c_yellow=""
+  show_progress=0
+fi
+
+say() { printf '%s\n' "$*"; }
+ok() { say "✅ ${c_green}$*${c_reset}"; }
+fail() {
+  printf '\n❌ %s\n' "$*" >&2
+  exit 1
+}
+
+human_size() {
+  local b=${1:-0}
+  if [ "$b" -lt 1024 ]; then
+    printf '%s B' "$b"
+  elif [ "$b" -lt 1048576 ]; then
+    printf '%s KB' "$((b / 1024))"
+  else
+    printf '%s.%s MB' "$((b / 1048576))" "$(((b % 1048576) * 10 / 1048576))"
+  fi
+}
+
+repeat() {
+  local n=$1 s=$2 out=""
+  while [ "$n" -gt 0 ]; do
+    out+="$s"
+    n=$((n - 1))
+  done
+  printf '%s' "$out"
+}
+
+progress_render() {
+  local cur=$1 total=$2 width=28 pct=0 filled=0
+  if [ "$total" -gt 0 ]; then
+    pct=$((cur * 100 / total))
+    [ "$pct" -gt 100 ] && pct=100
+    filled=$((pct * width / 100))
+    [ "$filled" -lt 0 ] && filled=0
+    [ "$filled" -gt "$width" ] && filled=$width
+    printf '\r  ⬇️  [%s%s] %3d%%  %s / %s\033[K' \
+      "$(repeat "$filled" '█')" "$(repeat "$((width - filled))" '░')" \
+      "$pct" "$(human_size "$cur")" "$(human_size "$total")"
+  else
+    printf '\r  ⬇️  %s downloaded\033[K' "$(human_size "$cur")"
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Install guess-game from the latest GitHub release.
@@ -41,7 +97,7 @@ while [ $# -gt 0 ]; do
       usage
       exit 0
       ;;
-    *) echo "error: unknown option $1" >&2; exit 1 ;;
+    *) fail "unknown option $1" ;;
   esac
   shift
 done
@@ -52,13 +108,10 @@ dest="$bin_dir/$bin"
 
 if [ "$uninstall" = 1 ]; then
   if [ -e "$dest" ]; then
-    rm -f "$dest" || {
-      echo "error: cannot remove $dest; rerun with sudo" >&2
-      exit 1
-    }
-    echo "removed $dest"
+    rm -f "$dest" || fail "cannot remove $dest; rerun with sudo"
+    ok "Removed $dest 👋"
   else
-    echo "not installed: $dest"
+    say "ℹ️  Not installed: $dest"
   fi
   exit 0
 fi
@@ -70,12 +123,10 @@ case "$platform:$arch" in
   Linux:x86_64 | Linux:amd64) asset="$bin-linux" ;;
   Darwin:arm64 | Darwin:x86_64) asset="$bin-macos" ;;
   Linux:aarch64 | Linux:arm64)
-    echo "error: no Linux ARM build; build from source: https://github.com/$repo#build-and-run" >&2
-    exit 1
+    fail "no Linux ARM build yet; build from source: https://github.com/$repo#build-and-run"
     ;;
   *)
-    echo "error: unsupported platform: $platform $arch" >&2
-    exit 1
+    fail "unsupported platform: $platform $arch"
     ;;
 esac
 
@@ -83,107 +134,172 @@ url="https://github.com/$repo/releases/latest/download/$asset"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/guess-game.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
-echo "==> downloading $url"
-if command -v curl >/dev/null; then
-  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$bin" "$url"
-elif command -v wget >/dev/null; then
-  wget -qO "$tmp/$bin" "$url"
-else
-  echo "error: curl or wget is required" >&2
-  exit 1
+say ""
+say "🚀 ${c_bold}guess-game${c_reset} installer"
+say "   🖥️  ${platform} ${arch}"
+say "   📦 ${c_dim}$url${c_reset}"
+say ""
+
+total=0
+if [ "$show_progress" = 1 ] && command -v curl >/dev/null; then
+  total=$(curl -fsSIL --proto '=https' --tlsv1.2 "$url" 2>/dev/null |
+    tr -d '\r' | awk 'tolower($1) == "content-length:" { v = $2 } END { print v + 0 }' || true)
+  [ "${total:-0}" -gt 0 ] 2>/dev/null || total=0
 fi
+
+download() {
+  local url=$1 out=$2 pid cur
+  : >"$out"
+  if command -v curl >/dev/null; then
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$out" "$url" 2>/dev/null &
+  elif command -v wget >/dev/null; then
+    wget -qO "$out" "$url" 2>/dev/null &
+  else
+    fail "curl or wget is required to download"
+  fi
+  pid=$!
+
+  if [ "$show_progress" = 1 ]; then
+    while kill -0 "$pid" 2>/dev/null; do
+      cur=$(( $(wc -c <"$out" 2>/dev/null || printf 0) ))
+      progress_render "$cur" "$total"
+      sleep 0.1
+    done
+  fi
+
+  if ! wait "$pid"; then
+    [ "$show_progress" = 1 ] && printf '\r\033[K'
+    fail "download failed: $url"
+  fi
+
+  cur=$(( $(wc -c <"$out" 2>/dev/null || printf 0) ))
+  if [ "$show_progress" = 1 ]; then
+    [ "$total" -gt 0 ] || total=$cur
+    progress_render "$cur" "$total"
+    printf '\n'
+  fi
+  downloaded_size=$cur
+}
+
+downloaded_size=0
+download "$url" "$tmp/$bin"
 chmod +x "$tmp/$bin"
+ok "Downloaded $(human_size "$downloaded_size")"
 
-# A broken download or missing system libraries must not replace a working install.
-if ! "$tmp/$bin" --help >/dev/null; then
-  echo "error: downloaded binary failed to run; see https://github.com/$repo#requirements" >&2
-  exit 1
+say "🔍 Verifying the binary runs…"
+if ! "$tmp/$bin" --help >/dev/null 2>&1; then
+  fail "downloaded binary failed to run; see https://github.com/$repo#requirements"
 fi
+ok "Binary verified"
 
-mkdir -p "$bin_dir" 2>/dev/null || {
-  echo "error: cannot create $bin_dir; rerun with sudo or pass --prefix DIR" >&2
-  exit 1
-}
-[ -w "$bin_dir" ] || {
-  echo "error: $bin_dir is not writable; rerun with sudo or pass --prefix DIR" >&2
-  exit 1
-}
+mkdir -p "$bin_dir" 2>/dev/null ||
+  fail "cannot create $bin_dir; rerun with sudo or pass --prefix DIR"
+[ -w "$bin_dir" ] ||
+  fail "$bin_dir is not writable; rerun with sudo or pass --prefix DIR"
 
 # Remove first: overwriting a running binary fails with ETXTBSY on Linux.
 rm -f "$dest"
 install -m 755 "$tmp/$bin" "$dest"
 
-path_note() {
-  echo "note: $bin_dir is not in PATH; add it with:"
-  echo "  export PATH=\"$bin_dir:\$PATH\""
-}
+path_status="none"
+rc_file=""
 
 ensure_path() {
   case ":$PATH:" in
-    *":$bin_dir:"*) return 0 ;;
+    *":$bin_dir:"*)
+      path_status="already"
+      return 0
+      ;;
   esac
 
-  local shell_name rc
+  local shell_name
   shell_name="${SHELL:-}"
   shell_name="${shell_name##*/}"
-  rc=""
 
   case "$shell_name" in
     zsh)
-      rc="${ZDOTDIR:-$HOME}/.zshrc"
+      rc_file="${ZDOTDIR:-$HOME}/.zshrc"
       ;;
     bash)
       if [ "$platform" = Darwin ]; then
         for f in "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.profile"; do
-          [ -f "$f" ] && rc="$f" && break
+          [ -f "$f" ] && rc_file="$f" && break
         done
-        [ -n "$rc" ] || rc="$HOME/.bash_profile"
+        [ -n "$rc_file" ] || rc_file="$HOME/.bash_profile"
       else
         for f in "$HOME/.bashrc" "$HOME/.profile"; do
-          [ -f "$f" ] && rc="$f" && break
+          [ -f "$f" ] && rc_file="$f" && break
         done
-        [ -n "$rc" ] || rc="$HOME/.bashrc"
+        [ -n "$rc_file" ] || rc_file="$HOME/.bashrc"
       fi
       ;;
     *)
       if [ -f "$HOME/.profile" ]; then
-        rc="$HOME/.profile"
+        rc_file="$HOME/.profile"
       else
-        path_note
+        path_status="manual"
         return 0
       fi
       ;;
   esac
 
-  if [ -f "$rc" ] && grep -Fq "$bin_dir" "$rc"; then
-    echo "note: $bin_dir is already configured in $rc; restart your shell to use it"
+  if [ -f "$rc_file" ] && grep -Fq "$bin_dir" "$rc_file"; then
+    path_status="already"
     return 0
   fi
-  if [ -e "$rc" ] && [ ! -w "$rc" ]; then
-    path_note
+  if [ -e "$rc_file" ] && [ ! -w "$rc_file" ]; then
+    path_status="manual"
     return 0
   fi
 
   if {
     printf '\n# Added by the guess-game installer\n'
     printf 'export PATH="%s:$PATH"\n' "$bin_dir"
-  } >>"$rc" 2>/dev/null; then
-    echo "added $bin_dir to PATH in $rc"
-    echo "restart your shell or run: source \"$rc\""
+  } >>"$rc_file" 2>/dev/null; then
+    path_status="added"
   else
-    path_note
+    rc_file=""
+    path_status="manual"
   fi
 }
 
-echo "installed $dest"
 if [ "$prefix_explicit" = 1 ]; then
   case ":$PATH:" in
-    *":$bin_dir:"*) ;;
-    *) path_note ;;
+    *":$bin_dir:"*) path_status="already" ;;
+    *) path_status="manual" ;;
   esac
 else
   ensure_path
 fi
 
-echo "run: guess-game        # desktop GUI"
-echo "     guess-game --cli  # terminal UI"
+say ""
+ok "${c_bold}guess-game is installed! 🎉${c_reset}"
+say "   📦 ${c_dim}$dest${c_reset}"
+
+say ""
+case "$path_status" in
+  added)
+    say "🧭 ${c_bold}One more step: activate PATH${c_reset}"
+    say "   Added ${c_cyan}$bin_dir${c_reset} to ${c_cyan}$rc_file${c_reset}."
+    say "   Restart your terminal, or run:"
+    say "     ${c_dim}source \"$rc_file\"${c_reset}"
+    ;;
+  already)
+    say "🧭 ${c_green}PATH is ready${c_reset} — ${c_dim}$bin_dir${c_reset}"
+    ;;
+  manual)
+    say "🧭 ${c_yellow}Add the install dir to PATH${c_reset}"
+    say "   Add this line to your shell profile:"
+    say "     ${c_dim}export PATH=\"$bin_dir:\$PATH\"${c_reset}"
+    ;;
+esac
+
+say ""
+say "🎮 ${c_bold}Play now:${c_reset}"
+say "   ${c_cyan}guess-game${c_reset}              ${c_dim}# 🖥️  desktop GUI${c_reset}"
+say "   ${c_cyan}guess-game --cli${c_reset}        ${c_dim}# ⌨️  terminal UI${c_reset}"
+say "   ${c_cyan}guess-game --level hard${c_reset} ${c_dim}# 🚀 skip the difficulty menu${c_reset}"
+say ""
+say "🗑️  Uninstall any time: ${c_dim}install.sh --uninstall${c_reset}"
+say "💡 Docs: https://github.com/$repo"
+say ""
