@@ -1,4 +1,58 @@
 use crate::game::Proximity;
+use gpui_kit::{
+  Image, ImageFormat, ImageSource, Img, ObjectFit, RenderImage, Styled, StyledImage, SvgRenderer,
+  img, px,
+};
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Copy)]
+pub enum StatEmoji {
+  Wins,
+  Played,
+  Rate,
+  Best,
+}
+
+impl StatEmoji {
+  /// Bundled Twemoji SVGs, rasterized to a colored image by GPUI.
+  pub fn svg(self) -> &'static [u8] {
+    match self {
+      StatEmoji::Wins => include_bytes!("../assets/emoji/check.svg"),
+      StatEmoji::Played => include_bytes!("../assets/emoji/target.svg"),
+      StatEmoji::Rate => include_bytes!("../assets/emoji/hundred.svg"),
+      StatEmoji::Best => include_bytes!("../assets/emoji/medal.svg"),
+    }
+  }
+
+  fn render_image(self) -> &'static Arc<RenderImage> {
+    static WINS: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static PLAYED: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static RATE: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static BEST: OnceLock<Arc<RenderImage>> = OnceLock::new();
+
+    let slot = match self {
+      StatEmoji::Wins => &WINS,
+      StatEmoji::Played => &PLAYED,
+      StatEmoji::Rate => &RATE,
+      StatEmoji::Best => &BEST,
+    };
+    slot.get_or_init(|| {
+      // GPUI's Svg element paints only an alpha mask (monochrome); rasterize
+      // the Twemoji SVG to a colored image so the emoji keeps its colors.
+      Image::from_bytes(ImageFormat::Svg, self.svg().to_vec())
+        .to_image_data(SvgRenderer::new(Arc::new(())))
+        .expect("stat emoji SVG must rasterize")
+    })
+  }
+}
+
+pub fn stat_emoji(kind: StatEmoji, size: f32) -> Img {
+  img(ImageSource::Render(kind.render_image().clone()))
+    .object_fit(ObjectFit::Contain)
+    .flex_shrink_0()
+    .w(px(size))
+    .h(px(size))
+}
 
 #[derive(Clone, Copy)]
 pub struct GuiPalette {
@@ -72,4 +126,51 @@ pub const fn border_strong(accent: u32) -> u32 {
 
 pub const fn accent_soft(accent: u32) -> u32 {
   with_alpha(accent, 0x22) // ~0.13
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn stat_emoji_assets_are_svg() {
+    for kind in [
+      StatEmoji::Wins,
+      StatEmoji::Played,
+      StatEmoji::Rate,
+      StatEmoji::Best,
+    ] {
+      assert!(kind.svg().starts_with(b"<svg"));
+    }
+  }
+
+  #[test]
+  fn stat_emoji_rasterizes_in_color() {
+    for kind in [
+      StatEmoji::Wins,
+      StatEmoji::Played,
+      StatEmoji::Rate,
+      StatEmoji::Best,
+    ] {
+      let image = kind.render_image();
+      let size = image.size(0);
+      assert!(
+        size.width.0 > 0 && size.height.0 > 0,
+        "rasterized size is zero"
+      );
+      let bytes = image.as_bytes(0).expect("emoji frame data");
+      assert!(!bytes.is_empty());
+
+      // Twemoji fills are colored; a correct render produces more than one
+      // distinct BGRA pixel (a blank or alpha-mask frame would not).
+      let mut distinct = std::collections::HashSet::new();
+      for px in bytes.as_chunks::<4>().0 {
+        distinct.insert((px[0], px[1], px[2], px[3]));
+        if distinct.len() > 1 {
+          break;
+        }
+      }
+      assert!(distinct.len() > 1, "emoji rasterized as a flat/blank frame");
+    }
+  }
 }

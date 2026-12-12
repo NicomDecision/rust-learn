@@ -180,6 +180,11 @@ impl GameState {
     state
   }
 
+  // Fresh game with the same bounds and attempt limit (used for replay).
+  pub fn restart(&self) -> Self {
+    Self::new_custom(self.min, self.max, self.max_attempts)
+  }
+
   pub fn use_hint(&mut self) -> Option<&str> {
     if self.hint_used {
       return None;
@@ -433,6 +438,18 @@ mod tests {
     assert_eq!(Level::Medium.max_attempts(), Some(10));
     assert_eq!(Level::Hard.max_attempts(), Some(10));
     assert_eq!(Level::Extreme.max_attempts(), Some(5));
+  }
+
+  #[test]
+  fn restart_keeps_custom_bounds_and_attempts() {
+    let mut state = limited_state(50, 20, 80, 3);
+    state.guess(40);
+    state.guess(50);
+    let fresh = state.restart();
+    assert_eq!((fresh.min, fresh.max), (20, 80));
+    assert_eq!(fresh.max_attempts, Some(3));
+    assert!(fresh.attempts == 0 && fresh.guesses.is_empty());
+    assert!((20..=80).contains(&fresh.secret));
   }
 
   #[test]

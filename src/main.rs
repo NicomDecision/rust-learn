@@ -52,7 +52,7 @@ fn main() {
       gpui_kit::init(cx);
       // Quit when the window closes.
       cx.on_window_closed(|cx, _| cx.quit()).detach();
-      let bounds = Bounds::centered(None, size(px(720.0), px(700.0)), cx);
+      let bounds = Bounds::centered(None, size(px(480.0), px(750.0)), cx);
       let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         show: true,

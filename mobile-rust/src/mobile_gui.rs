@@ -1,7 +1,9 @@
 use crate::game::{
   GameState, GuessDirection, GuessResult, Level, MODES, PlayerStats, Proximity, default_stats_path,
 };
-use crate::gui_theme::{GuiPalette, accent_soft, border_strong, border_subtle, with_alpha};
+use crate::gui_theme::{
+  GuiPalette, StatEmoji, accent_soft, border_strong, border_subtle, stat_emoji, with_alpha,
+};
 use crate::i18n::{self, Lang};
 use crate::settings::{Settings, ThemePref, default_settings_path};
 use gpui::{
@@ -213,6 +215,37 @@ impl MobileGuessGame {
       cx.notify();
     } else {
       self.begin_transition(target, cx);
+    }
+  }
+
+  // Restart the current game with the same bounds and attempt limit, keeping
+  // the level key (so a custom game stays custom instead of falling back).
+  fn replay(&mut self, cx: &mut Context<Self>) {
+    if self.transition.is_some() {
+      self.finish_transition(cx);
+      return;
+    }
+    if let Screen::Playing {
+      level,
+      level_key,
+      state,
+      message,
+    } = &mut self.screen
+    {
+      let custom = level_key == "Custom";
+      let fresh = state.restart();
+      *message = if custom {
+        t!("play.start_custom", min = fresh.min, max = fresh.max).to_string()
+      } else {
+        match *level {
+          Level::Easy => t!("play.start_easy").to_string(),
+          Level::Medium => t!("play.start_medium").to_string(),
+          Level::Hard => t!("play.start_hard").to_string(),
+          Level::Extreme => t!("play.start_extreme").to_string(),
+        }
+      };
+      *state = fresh;
+      cx.notify();
     }
   }
 
@@ -783,7 +816,7 @@ impl MobileGuessGame {
           .text_size(px(38.0))
           .line_height(px(38.0))
           .text_color(rgb(palette.foreground))
-          .child("THERMAL"),
+          .child(t!("menu.wordmark_top").to_string()),
       )
       .child(
         div()
@@ -793,7 +826,7 @@ impl MobileGuessGame {
           .line_height(px(38.0))
           .text_color(rgb(palette.accent))
           .mb(px(8.0))
-          .child("SONAR"),
+          .child(t!("menu.wordmark_bottom").to_string()),
       )
       .child(
         div()
@@ -1151,10 +1184,10 @@ impl MobileGuessGame {
     );
 
     if state.won() {
-      page = page.child(self.render_win_modal(palette, level, state, cx));
+      page = page.child(self.render_win_modal(palette, state, cx));
     }
     if state.lost() {
-      page = page.child(self.render_loss_modal(palette, level, state, cx));
+      page = page.child(self.render_loss_modal(palette, state, cx));
     }
 
     match fade {
@@ -1206,15 +1239,57 @@ impl MobileGuessGame {
     let mut rows = Vec::new();
     for (name, label) in &entries {
       let s = self.stats.by_level.get(name).cloned().unwrap_or_default();
-      let best = s
-        .best_attempts
-        .map(|b| b.to_string())
-        .unwrap_or_else(|| "—".to_string());
+      let untouched = s.games_played == 0;
+      let label_color = if untouched {
+        palette.muted
+      } else {
+        palette.accent
+      };
+      let value_color = if untouched {
+        palette.muted
+      } else {
+        palette.foreground
+      };
+
+      let value: gpui::AnyElement = if untouched {
+        div()
+          .text_color(rgb(value_color))
+          .child("—")
+          .into_any_element()
+      } else {
+        let token = |kind: StatEmoji, text: String| {
+          div()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .child(stat_emoji(kind, 14.0))
+            .child(text)
+        };
+        let best = s
+          .best_attempts
+          .map(|b| b.to_string())
+          .unwrap_or_else(|| "—".to_string());
+        div()
+          .flex()
+          .items_center()
+          .gap(px(6.0))
+          .text_color(rgb(value_color))
+          .child(token(StatEmoji::Wins, s.games_won.to_string()))
+          .child(token(StatEmoji::Played, s.games_played.to_string()))
+          .child("·")
+          .child(token(StatEmoji::Rate, format!("{}%", s.win_rate_pct())))
+          .child("·")
+          .child(token(StatEmoji::Best, best))
+          .into_any_element()
+      };
+
       rows.push(
         div()
+          .w_full()
           .flex()
           .justify_between()
           .items_center()
+          .gap(px(8.0))
           .px(px(12.0))
           .py(px(8.0))
           .rounded(px(8.0))
@@ -1226,21 +1301,10 @@ impl MobileGuessGame {
           .child(
             div()
               .font_weight(FontWeight::BOLD)
-              .text_color(rgb(palette.accent))
+              .text_color(rgb(label_color))
               .child(label.clone()),
           )
-          .child(
-            div().text_color(rgb(palette.foreground)).child(
-              t!(
-                "stats.row",
-                won = s.games_won,
-                played = s.games_played,
-                rate = s.win_rate_pct(),
-                best = best.as_str()
-              )
-              .to_string(),
-            ),
-          ),
+          .child(value),
       );
     }
 
@@ -1799,7 +1863,7 @@ impl MobileGuessGame {
 
     let mut chips = div()
       .w_full()
-      .min_h(px(24.0))
+      .h(px(24.0))
       .flex()
       .flex_wrap()
       .items_center()
@@ -2041,7 +2105,6 @@ impl MobileGuessGame {
   fn render_win_modal(
     &self,
     palette: GuiPalette,
-    level: Level,
     state: &GameState,
     cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
@@ -2188,7 +2251,7 @@ impl MobileGuessGame {
                   .whitespace_nowrap()
                   .cursor_pointer()
                   .child(t!("common.play_again").to_string())
-                  .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
+                  .on_click(cx.listener(move |this, _, _, cx| this.replay(cx))),
               )
               .child(
                 div()
@@ -2217,7 +2280,6 @@ impl MobileGuessGame {
   fn render_loss_modal(
     &self,
     palette: GuiPalette,
-    level: Level,
     state: &GameState,
     cx: &mut Context<Self>,
   ) -> gpui::AnyElement {
@@ -2311,7 +2373,7 @@ impl MobileGuessGame {
                   .whitespace_nowrap()
                   .cursor_pointer()
                   .child(t!("common.play_again").to_string())
-                  .on_click(cx.listener(move |this, _, _, cx| this.start_game(level, cx))),
+                  .on_click(cx.listener(move |this, _, _, cx| this.replay(cx))),
               )
               .child(
                 div()

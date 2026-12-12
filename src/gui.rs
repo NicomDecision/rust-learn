@@ -16,7 +16,9 @@ use gpui_kit::{
   },
   *,
 };
-use gui_theme::{GuiPalette, accent_soft, border_strong, border_subtle, with_alpha};
+use gui_theme::{
+  GuiPalette, StatEmoji, accent_soft, border_strong, border_subtle, stat_emoji, with_alpha,
+};
 
 const MONO_FONT: &str = if cfg!(target_os = "macos") {
   "Menlo"
@@ -177,6 +179,21 @@ impl GuessGameApp {
       cx.notify();
     } else {
       self.begin_transition(target, window, cx);
+    }
+  }
+
+  // Restart the current game with the same bounds and attempt limit, keeping
+  // the level key (so a custom game stays custom instead of falling back).
+  fn replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.transition.is_some() {
+      self.finish_transition(window, cx);
+      return;
+    }
+    if let Screen::Playing { state, .. } = &mut self.screen {
+      *state = state.restart();
+      self.win_selected = 0;
+      window.focus(&self.focus_handle, cx);
+      cx.notify();
     }
   }
 
@@ -377,26 +394,24 @@ impl GuessGameApp {
         }
         _ => {}
       },
-      Screen::Playing { level, state, .. } => {
+      Screen::Playing { state, .. } => {
         if state.won() || state.lost() {
-          let level = *level;
           match key {
             "enter" => {
               if self.win_selected == 0 {
-                self.start_game(level, window, cx);
+                self.replay(window, cx);
               } else {
                 self.show_menu(window, cx);
               }
             }
-            "y" | "r" => self.start_game(level, window, cx),
+            "y" | "r" => self.replay(window, cx),
             "n" => cx.quit(),
             _ => {}
           }
         } else {
-          let level = *level;
           match key {
             "h" => self.trigger_hint(cx),
-            "r" => self.start_game(level, window, cx),
+            "r" => self.replay(window, cx),
             "escape" => self.show_menu(window, cx),
             _ if state.max <= 10 => {
               if let Some(n) = key_to_easy_number(key) {
@@ -1252,10 +1267,10 @@ impl GuessGameApp {
     );
 
     if state.won() {
-      page = page.child(self.render_win_modal(palette, level, state, cx));
+      page = page.child(self.render_win_modal(palette, state, cx));
     }
     if state.lost() {
-      page = page.child(self.render_loss_modal(palette, level, state, cx));
+      page = page.child(self.render_loss_modal(palette, state, cx));
     }
 
     match fade {
@@ -1279,17 +1294,59 @@ impl GuessGameApp {
     let mut rows = Vec::new();
     for (name, label) in &entries {
       let s = self.stats.by_level.get(name).cloned().unwrap_or_default();
-      let best = s
-        .best_attempts
-        .map(|b| b.to_string())
-        .unwrap_or_else(|| "—".to_string());
+      let untouched = s.games_played == 0;
+      let label_color = if untouched {
+        palette.muted
+      } else {
+        palette.accent
+      };
+      let value_color = if untouched {
+        palette.muted
+      } else {
+        palette.foreground
+      };
+
+      let value: AnyElement = if untouched {
+        div()
+          .text_color(rgb(value_color))
+          .child("—")
+          .into_any_element()
+      } else {
+        let token = |kind: StatEmoji, text: String| {
+          div()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .child(stat_emoji(kind, 14.0))
+            .child(text)
+        };
+        let best = s
+          .best_attempts
+          .map(|b| b.to_string())
+          .unwrap_or_else(|| "—".to_string());
+        div()
+          .flex()
+          .items_center()
+          .gap(px(6.0))
+          .text_color(rgb(value_color))
+          .child(token(StatEmoji::Wins, s.games_won.to_string()))
+          .child(token(StatEmoji::Played, s.games_played.to_string()))
+          .child("·")
+          .child(token(StatEmoji::Rate, format!("{}%", s.win_rate_pct())))
+          .child("·")
+          .child(token(StatEmoji::Best, best))
+          .into_any_element()
+      };
+
       rows.push(
         div()
+          .w_full()
           .flex()
           .justify_between()
           .items_center()
-          .px(px(14.0))
-          .py(px(10.0))
+          .gap(px(8.0))
+          .px(px(12.0))
+          .py(px(8.0))
           .rounded(px(8.0))
           .bg(rgb(palette.surface))
           .border_1()
@@ -1299,21 +1356,10 @@ impl GuessGameApp {
           .child(
             div()
               .font_weight(FontWeight::BOLD)
-              .text_color(rgb(palette.accent))
+              .text_color(rgb(label_color))
               .child(label.clone()),
           )
-          .child(
-            div().text_color(rgb(palette.foreground)).child(
-              t!(
-                "stats.row",
-                won = s.games_won,
-                played = s.games_played,
-                rate = s.win_rate_pct(),
-                best = best.as_str()
-              )
-              .to_string(),
-            ),
-          ),
+          .child(value),
       );
     }
 
@@ -1686,7 +1732,7 @@ impl GuessGameApp {
 
     let mut chips = div()
       .w_full()
-      .min_h(px(24.0))
+      .h(px(24.0))
       .flex()
       .flex_wrap()
       .items_center()
@@ -1937,7 +1983,6 @@ impl GuessGameApp {
   fn render_win_modal(
     &self,
     palette: GuiPalette,
-    level: Level,
     state: &GameState,
     cx: &mut Context<Self>,
   ) -> AnyElement {
@@ -2094,7 +2139,7 @@ impl GuessGameApp {
                   .cursor_pointer()
                   .child(t!("common.play_again").to_string())
                   .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_game(level, window, cx);
+                    this.replay(window, cx);
                   })),
               )
               .child(
@@ -2131,7 +2176,6 @@ impl GuessGameApp {
   fn render_loss_modal(
     &self,
     palette: GuiPalette,
-    level: Level,
     state: &GameState,
     cx: &mut Context<Self>,
   ) -> AnyElement {
@@ -2230,7 +2274,7 @@ impl GuessGameApp {
                   .cursor_pointer()
                   .child(t!("common.play_again").to_string())
                   .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_game(level, window, cx);
+                    this.replay(window, cx);
                   })),
               )
               .child(
